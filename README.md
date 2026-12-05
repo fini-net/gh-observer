@@ -14,7 +14,7 @@ GitHub:
 
 Coverage/Golang:
 [![codecov](https://codecov.io/gh/fini-net/gh-observer/graph/badge.svg)](https://codecov.io/gh/fini-net/gh-observer)
-[![Go Reference](https://pkg.go.dev/badge/github.com/fini-net/gh-observer.svg)](https://pkg.go.dev/github.com/fini-net/gh-observer)
+[![Go Reference](https://pkg.go.dev/badge/github.com/fini-net/gh-observer/v4.svg)](https://pkg.go.dev/github.com/fini-net/gh-observer/v4)
 
 A GitHub PR check, Actions run, and repo watcher that improves on
 `gh pr checks --watch` by showing runtime metrics, queue latency, and better
@@ -152,7 +152,7 @@ gh extension install fini-net/gh-observer --pin v1.0.0
 If you prefer installing via Go:
 
 ```bash
-go install github.com/fini-net/gh-observer@latest
+go install github.com/fini-net/gh-observer/v4@latest
 ```
 
 ### Or build from source
@@ -177,7 +177,7 @@ gh extension upgrade observer
 gh extension upgrade --all
 
 # If installed via go install
-go install github.com/fini-net/gh-observer@latest
+go install github.com/fini-net/gh-observer/v4@latest
 ```
 
 If you installed as a gh extension with `--pin` to a specific version, `gh

@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/fini-net/gh-observer/internal/debug"
+	"github.com/fini-net/gh-observer/v4/internal/debug"
 	"github.com/shurcooL/githubv4"
 )
 

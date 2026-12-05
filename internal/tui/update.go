@@ -8,8 +8,8 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"github.com/fini-net/gh-observer/internal/debug"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	"github.com/fini-net/gh-observer/v4/internal/debug"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 // canTrustCompletion returns true when we can trust that all checks have truly

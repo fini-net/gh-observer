@@ -10,7 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 func makeModel() *Model {

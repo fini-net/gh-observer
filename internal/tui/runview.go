@@ -7,8 +7,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
-	"github.com/fini-net/gh-observer/internal/timing"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
+	"github.com/fini-net/gh-observer/v4/internal/timing"
 	"github.com/google/go-github/v93/github"
 	"github.com/mattn/go-runewidth"
 )

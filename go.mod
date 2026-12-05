@@ -1,4 +1,4 @@
-module github.com/fini-net/gh-observer
+module github.com/fini-net/gh-observer/v4
 
 go 1.27.4
 

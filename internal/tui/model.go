@@ -1,3 +1,6 @@
+// Package tui implements gh-observer's Bubbletea terminal UI for its three
+// modes: watching a PR's checks, watching a standalone Actions run, and the
+// persistent repo dashboard.
 package tui
 
 import (
@@ -5,7 +8,7 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 // Model holds the application state

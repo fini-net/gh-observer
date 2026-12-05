@@ -8,11 +8,11 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/fini-net/gh-observer/internal/config"
-	"github.com/fini-net/gh-observer/internal/debug"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
-	"github.com/fini-net/gh-observer/internal/timing"
-	"github.com/fini-net/gh-observer/internal/tui"
+	"github.com/fini-net/gh-observer/v4/internal/config"
+	"github.com/fini-net/gh-observer/v4/internal/debug"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
+	"github.com/fini-net/gh-observer/v4/internal/timing"
+	"github.com/fini-net/gh-observer/v4/internal/tui"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
