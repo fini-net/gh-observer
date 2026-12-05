@@ -107,6 +107,49 @@ jobs:
           fi
           gh release upload "$TAG" "${bundles[@]}" --clobber
 
+  # pkg.go.dev only learns about new versions from index.golang.org, and the
+  # index only lists versions that someone has requested from the module
+  # proxy. Nobody fetches a brand-new tag on their own, so v4.4.2 sat unseen
+  # for 45 minutes until it was poked by hand. Request the version from the
+  # proxy (which adds it to the index), then ask pkg.go.dev to fetch it.
+  # Runs as its own job so a hiccup at proxy.golang.org can't block signing.
+  announce-go-proxy:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      # Only go.mod is needed: it supplies the module path (including the
+      # /vN major-version suffix), so forks and derived repos announce their
+      # own module and a future /v5 bump needs no change here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: go.mod
+          sparse-checkout-cone-mode: false
+
+      - name: Request the release from proxy.golang.org and pkg.go.dev
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          MODULE=$(awk '$1 == "module" { print $2; exit }' go.mod)
+          if [[ -z "$MODULE" ]]; then
+            echo "::error::could not read module path from go.mod"
+            exit 1
+          fi
+          echo "Announcing ${MODULE}@${TAG}"
+          curl -fsS --retry 5 --retry-delay 10 --retry-all-errors \
+            "https://proxy.golang.org/${MODULE}/@v/${TAG}.info"
+          echo
+          curl -fsS --retry 5 --retry-delay 10 --retry-all-errors -X POST \
+            -o /dev/null -w "pkg.go.dev fetch: HTTP %{http_code}\n" \
+            "https://pkg.go.dev/fetch/${MODULE}@${TAG}"
+          echo "Docs: https://pkg.go.dev/${MODULE}@${TAG}"
+
   provenance:
     needs: release
     permissions:
