@@ -1,10 +1,10 @@
 # gh observer
 
 OpenSSF:
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fini-net/gh-observer/badge)](https://scorecard.dev/viewer/?uri=github.com/fini-net/gh-observer)
+[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/fini-net/gh-observer?label=scorecard)](https://scorecard.dev/viewer/?uri=github.com/fini-net/gh-observer)
+[![OpenSSF Best Practices](https://img.shields.io/cii/level/12633?label=best%20practices)](https://www.bestpractices.dev/projects/12633)
+[![OpenSSF Silver progress](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fwww.bestpractices.dev%2Fprojects%2F12633.json&query=%24.badge_percentage_1&suffix=%25&label=silver&color=silver)](https://www.bestpractices.dev/projects/12633?criteria_level=1)
 [![OpenSSF Baseline](https://www.bestpractices.dev/projects/12633/baseline)](https://www.bestpractices.dev/projects/12633)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/12633/badge)](https://www.bestpractices.dev/projects/12633)
-[![OpenSSF Silver progress](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fwww.bestpractices.dev%2Fprojects%2F12633.json&query=%24.badge_percentage_1&suffix=%25&label=OpenSSF%20silver&color=silver)](https://www.bestpractices.dev/projects/12633?criteria_level=1)
 
 GitHub:
 ![GitHub Issues](https://img.shields.io/github/issues/fini-net/gh-observer)
