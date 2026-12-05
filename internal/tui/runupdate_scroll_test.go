@@ -7,7 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 // makeRunScrollModel builds a sized run model with jobCount in-progress

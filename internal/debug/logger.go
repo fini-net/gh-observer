@@ -1,3 +1,6 @@
+// Package debug provides slog-based debug logging, enabled by the --debug
+// flag, that writes to a file under os.TempDir()/gh-observer-debug/ so it
+// never collides with the TUI.
 package debug
 
 import (

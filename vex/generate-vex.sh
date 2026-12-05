@@ -15,7 +15,7 @@
 
 set -euo pipefail
 
-PRODUCT_ID="pkg:golang/github.com/fini-net/gh-observer"
+PRODUCT_ID="pkg:golang/github.com/fini-net/gh-observer/v4"
 OUTPUT=""
 AUTHOR="gh-observer VEX automation"
 AUTHOR_ROLE="automated"
@@ -72,7 +72,7 @@ for line in open(os.path.join(scratch, "govulncheck.json")):
     trace = f.get("trace", [])
     called = False
     for t in trace:
-        if t.get("module") == "github.com/fini-net/gh-observer" and t.get("function"):
+        if t.get("module") == "github.com/fini-net/gh-observer/v4" and t.get("function"):
             called = True
             break
     if called:

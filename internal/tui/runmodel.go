@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 	"github.com/google/go-github/v93/github"
 )
 

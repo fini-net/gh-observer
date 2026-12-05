@@ -1,3 +1,6 @@
+// Package config loads gh-observer settings from
+// ~/.config/gh-observer/config.yaml via Viper, filling in defaults for
+// refresh intervals, colors, and repo-mode fade timings.
 package config
 
 import (
@@ -6,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/fini-net/gh-observer/internal/debug"
+	"github.com/fini-net/gh-observer/v4/internal/debug"
 	"github.com/spf13/viper"
 )
 

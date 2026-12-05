@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 func TestGetCheckIcon(t *testing.T) {

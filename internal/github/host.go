@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/fini-net/gh-observer/internal/debug"
+	"github.com/fini-net/gh-observer/v4/internal/debug"
 	"github.com/google/go-github/v93/github"
 	"github.com/shurcooL/githubv4"
 	"golang.org/x/oauth2"

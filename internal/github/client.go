@@ -1,3 +1,6 @@
+// Package github wraps the GitHub REST and GraphQL APIs that gh-observer
+// needs: PR and run lookups, check runs with workflow names and failure
+// annotations, repo-wide activity, and historical job durations for ETAs.
 package github
 
 import (

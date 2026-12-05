@@ -3,7 +3,7 @@ package tui
 import (
 	"time"
 
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 // TickMsg is sent on each poll interval

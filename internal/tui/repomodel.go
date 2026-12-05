@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 // PRViewData is the per-PR view state held by RepoModel after fade-out

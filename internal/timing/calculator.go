@@ -1,10 +1,12 @@
+// Package timing computes the queue latency, runtime, and final duration
+// figures that gh-observer displays for each check.
 package timing
 
 import (
 	"fmt"
 	"time"
 
-	ghclient "github.com/fini-net/gh-observer/internal/github"
+	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
 )
 
 // QueueLatency calculates the time from cycle start to check start. The

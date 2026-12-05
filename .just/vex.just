@@ -22,7 +22,7 @@ vex_add vuln justification="vulnerable_code_not_in_execute_path" impact="":
         exit 1
     fi
     VEX_ARGS=(
-        --product="pkg:golang/github.com/fini-net/gh-observer"
+        --product="pkg:golang/github.com/fini-net/gh-observer/v4"
         --vuln="{{ vuln }}"
         --status="not_affected"
         --justification="{{ justification }}"
