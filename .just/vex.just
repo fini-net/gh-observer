@@ -31,3 +31,17 @@ vex_add vuln justification="vulnerable_code_not_in_execute_path" impact="":
     IMPACT="{{ impact }}"
     [[ -n "${IMPACT}" ]] && VEX_ARGS+=(--impact-statement="${IMPACT}")
     vexctl add "${VEX_ARGS[@]}" vex/openvex.json
+
+# verify the OpenVEX document exists (OpenSSF best practice: non-exploitability
+# accounting). Lives here rather than in compliance.just so template sync can keep
+# that module pristine - vex.just is repo-local, outside the CHECKSUMS manifest.
+[group('Testing/Security')]
+vex_check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if [[ -f vex/openvex.json ]]; then
+        echo "{{GREEN}}You have a VEX document, accounting for non-exploitable vulnerabilities.{{NORMAL}}"
+    else
+        echo "{{RED}}You do NOT have a VEX document.  Run 'just vex_generate' to create one.{{NORMAL}}"
+    fi

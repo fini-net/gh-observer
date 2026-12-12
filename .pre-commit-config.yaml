@@ -14,5 +14,11 @@ repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: v6.0.0
   hooks:
+  # .just/ is vendored template tooling, byte-managed by the template's
+  # CHECKSUMS.json: any byte the fixers change (the template ships real
+  # trailing whitespace in copilot.just) breaks the checksum match and
+  # update_from_template skips that file forever
   - id: end-of-file-fixer
+    exclude: ^\.just/
   - id: trailing-whitespace
+    exclude: ^\.just/
