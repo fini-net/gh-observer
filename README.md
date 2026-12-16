@@ -15,6 +15,7 @@ GitHub:
 Coverage/Golang:
 [![codecov](https://codecov.io/gh/fini-net/gh-observer/graph/badge.svg)](https://codecov.io/gh/fini-net/gh-observer)
 [![Go Reference](https://pkg.go.dev/badge/github.com/fini-net/gh-observer/v4.svg)](https://pkg.go.dev/github.com/fini-net/gh-observer/v4)
+[![Mentioned in Awesome Go](https://awesome.re/mentioned-badge.svg)](https://github.com/avelino/awesome-go#continuous-integration)
 
 A GitHub PR check, Actions run, and repo watcher that improves on
 `gh pr checks --watch` by showing runtime metrics, queue latency, and better
