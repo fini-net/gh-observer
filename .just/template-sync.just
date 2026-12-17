@@ -47,6 +47,16 @@ checksums_generate:
     echo "{{GREEN}}Generated .just/CHECKSUMS.json{{NORMAL}}"
     echo "Tracked files: $file_count"
 
+# After the file pass, template_update.sh checks the root justfile (#500).
+# A tracked module that is on disk with no import line is unreachable from
+# just, so the missing import? lines are listed and added only on a y. The
+# check looks at what is on disk, so a repo that missed a line on an earlier
+# sync is asked too. Declining prints the lines to add by hand and exits 1,
+# the way a declined reclean fix does; a justfile comment
+# `# update_from_template: skip .just/<name>.just` says a module is left
+# unimported on purpose. A run that replaces template_update.sh itself keeps
+# using the copy of the script it started with, and the summary says so.
+
 # Update .just modules from template-repo (derived repos only)
 [group('Template Maintenance')]
 update_from_template:
