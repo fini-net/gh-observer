@@ -15,9 +15,9 @@ repos:
   rev: v6.0.0
   hooks:
   # .just/ is vendored template tooling, byte-managed by the template's
-  # CHECKSUMS.json: any byte the fixers change (the template ships real
-  # trailing whitespace in copilot.just) breaks the checksum match and
-  # update_from_template skips that file forever
+  # CHECKSUMS.json: if a fixer ever changed a byte, the checksum match
+  # would break and update_from_template would skip that file forever.
+  # The template's CI keeps its files clean, so this is just a backstop
   - id: end-of-file-fixer
     exclude: ^\.just/
   - id: trailing-whitespace
