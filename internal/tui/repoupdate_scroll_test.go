@@ -115,7 +115,7 @@ func TestRepoViewScrolling(t *testing.T) {
 
 	t.Run("non-overflowing view keeps plain hint", func(t *testing.T) {
 		out := stripANSI(makeScrollModel(t, 1).View().Content)
-		if !strings.Contains(out, "Press q to quit") {
+		if !strings.Contains(out, "q to quit") {
 			t.Errorf("hint missing, got:\n%s", out)
 		}
 	})

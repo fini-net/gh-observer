@@ -41,9 +41,19 @@ type PRCheckData struct {
 // mode is a persistent overview and never renders annotations (only single-PR
 // mode's renderErrorBox does), so dropping them here is safe and makes the
 // query 10/10 reliable instead of 7/10 borderline-504.
+//
+// Steps are left out for the same reason (issue #651): with a steps
+// connection under every context this query returned 502 Bad Gateway on
+// grafana/grafana even at five steps a check run, while the same steps cost
+// one rate-limit point fetched separately (FetchRepoCheckRunSteps). Each
+// CheckRun does carry its node ID, a scalar, so that lookup can target it.
 type repoContextNode struct {
 	Typename        string `graphql:"__typename"`
 	CheckRunContext struct {
+		// ID is the check run's GraphQL node ID, the handle
+		// FetchRepoCheckRunSteps looks its steps up by (issue #651). A
+		// scalar, so it costs nothing against the query's score.
+		ID          string `graphql:"id"`
 		Name        string
 		Summary     string
 		Status      string
@@ -184,9 +194,10 @@ func fetchRepoCheckRunsGraphQL(ctx context.Context, client graphqlQuerier, owner
 	return result, rateLimitRemaining, nil
 }
 
-// repoContextNodesToCheckRuns converts repoContextNode slice to CheckRunInfo.
+// fetchRepoCheckRunsGraphQL converts GraphQL context nodes to CheckRunInfo.
 // It is a trimmed copy of contextNodesToCheckRuns from graphql.go that always
-// produces an empty Annotations slice (the repo query does not fetch them).
+// produces an empty Annotations slice (the repo query does not fetch them),
+// and records each check run's node ID for the steps lookup (issue #651).
 func repoContextNodesToCheckRuns(nodes []repoContextNode) []CheckRunInfo {
 	var checkRuns []CheckRunInfo
 
@@ -242,17 +253,18 @@ func repoContextNodesToCheckRuns(nodes []repoContextNode) []CheckRunInfo {
 		}
 
 		checkRuns = append(checkRuns, CheckRunInfo{
-			Name:          checkRun.Name,
-			WorkflowName:  workflowName,
-			AppName:       appName,
-			Summary:       checkRun.Summary,
-			Status:        strings.ToLower(checkRun.Status),
-			Conclusion:    strings.ToLower(checkRun.Conclusion),
-			StartedAt:     startedAt,
-			CompletedAt:   completedAt,
-			DetailsURL:    checkRun.DetailsURL,
-			WorkflowRunID: workflowRunID,
-			WorkflowID:    workflowID,
+			Name:           checkRun.Name,
+			WorkflowName:   workflowName,
+			AppName:        appName,
+			Summary:        checkRun.Summary,
+			Status:         strings.ToLower(checkRun.Status),
+			Conclusion:     strings.ToLower(checkRun.Conclusion),
+			StartedAt:      startedAt,
+			CompletedAt:    completedAt,
+			DetailsURL:     checkRun.DetailsURL,
+			WorkflowRunID:  workflowRunID,
+			WorkflowID:     workflowID,
+			CheckRunNodeID: checkRun.ID,
 		})
 	}
 

@@ -27,6 +27,15 @@ type RepoRunsUpdateMsg struct {
 	Err                error
 }
 
+// RepoStepsUpdateMsg carries the workflow steps of PR checks, looked up by
+// node ID while the steps toggle is on (issue #651). Standalone runs' jobs
+// need no lookup: the REST jobs response already carries their steps.
+type RepoStepsUpdateMsg struct {
+	Steps              map[string]ghclient.CheckRunSteps
+	RateLimitRemaining int
+	Err                error
+}
+
 // Init kicks off the spinner, the first PR fetch, the first standalone-runs
 // fetch, and the tick that drives subsequent polls.
 func (m RepoModel) Init() tea.Cmd {
@@ -67,6 +76,17 @@ func (m RepoModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit
+		case "s":
+			// The steps toggle (issue #651). Handled here, above the scroll
+			// keymap, so the key is consumed rather than passed down.
+			m.showSteps = !m.showSteps
+			if m.showSteps && !m.inRateLimitBackoff() {
+				// Show steps as soon as they can be fetched rather than
+				// after the next poll. Skipped while backing off: a lookup
+				// now would spend quota the backoff is saving.
+				return m, m.fetchStepsCmd()
+			}
+			return m, nil
 		}
 		return m, m.handleKey(msg)
 
@@ -84,7 +104,7 @@ func (m RepoModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Gate on fetchReceived so the zero-value rateLimitRemaining (0) before
 		// the first successful response doesn't pin us in backoff forever and
 		// suppress the fetch commands that would clear that initial state.
-		if m.fetchReceived && m.rateLimitRemaining < rateBackoffThreshold {
+		if m.inRateLimitBackoff() {
 			debug.Log("rate limit backoff (repo)", "remaining", m.rateLimitRemaining, "threshold", rateBackoffThreshold)
 			return m, repoTick(m.refreshInterval * 3)
 		}
@@ -100,9 +120,18 @@ func (m RepoModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case RepoRunsUpdateMsg:
 		return m.handleRepoRunsUpdate(msg)
+
+	case RepoStepsUpdateMsg:
+		return m.handleRepoStepsUpdate(msg)
 	}
 
 	return m, nil
+}
+
+// inRateLimitBackoff reports whether polling is slowed because the rate
+// limit remaining is critically low.
+func (m RepoModel) inRateLimitBackoff() bool {
+	return m.fetchReceived && m.rateLimitRemaining < rateBackoffThreshold
 }
 
 // syncViewport sizes the viewport to the space between the pinned header and
@@ -147,6 +176,9 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 	m.fetchReceived = true
 
 	now := time.Now()
+	// Steps are fetched apart from this query, so they are carried over
+	// from the checks this update replaces (issue #651).
+	prevSteps := m.stepsByNodeID()
 	activePRs := make(map[int]PRViewData)
 
 	for prNum, prData := range msg.PRData {
@@ -177,6 +209,11 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 		if len(visible) == 0 {
 			continue
 		}
+		for i := range visible {
+			if prev, ok := prevSteps[visible[i].CheckRunNodeID]; ok {
+				visible[i].Steps, visible[i].StepsOmitted = prev.Steps, prev.Omitted
+			}
+		}
 		view := PRViewData{
 			Title:          stripVariationSelectors(prData.Title),
 			CheckRuns:      visible,
@@ -195,6 +232,100 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 	m.prs = activePRs
 
 	debug.Log("repo checks update", "total_prs", len(msg.PRData), "active_prs", len(activePRs),
+		"rate_limit_remaining", msg.RateLimitRemaining)
+
+	// With steps showing, each refresh of the checks is followed by a
+	// lookup of the steps they lack, so new checks get theirs without
+	// waiting for the next poll and no second timer is needed.
+	return m, m.fetchStepsCmd()
+}
+
+// stepsByNodeID returns the steps held by the visible PR checks, keyed by
+// the check run's node ID.
+func (m RepoModel) stepsByNodeID() map[string]ghclient.CheckRunSteps {
+	steps := make(map[string]ghclient.CheckRunSteps)
+	for _, pr := range m.prs {
+		for _, cr := range pr.CheckRuns {
+			if cr.CheckRunNodeID != "" && (len(cr.Steps) > 0 || cr.StepsOmitted > 0) {
+				steps[cr.CheckRunNodeID] = ghclient.CheckRunSteps{Steps: cr.Steps, Omitted: cr.StepsOmitted}
+			}
+		}
+	}
+	return steps
+}
+
+// fetchStepsCmd returns a lookup of the steps the view is missing, or nil
+// when steps are hidden or nothing visible lacks them.
+func (m RepoModel) fetchStepsCmd() tea.Cmd {
+	if !m.showSteps {
+		return nil
+	}
+	targets := m.stepsTargets()
+	if len(targets) == 0 {
+		return nil
+	}
+	return fetchRepoSteps(m.ctx, m.token, m.host, targets)
+}
+
+// stepsTargets lists the node IDs of the PR checks whose steps to look up:
+// those still queued or running, whose steps change as the job advances,
+// and completed ones whose steps have not arrived yet. A completed check
+// keeps the steps it has. Checks without a node ID (commit statuses, and
+// PR mode's checks) are skipped, as are extras under a PR, which come from
+// the REST jobs path with their steps already.
+func (m RepoModel) stepsTargets() []string {
+	var targets []string
+	for _, prNum := range m.sortedPRNumbers() {
+		for _, cr := range m.prs[prNum].CheckRuns {
+			if cr.CheckRunNodeID == "" {
+				continue
+			}
+			if cr.Status == "completed" && len(cr.Steps) > 0 {
+				continue
+			}
+			targets = append(targets, cr.CheckRunNodeID)
+		}
+	}
+	return targets
+}
+
+// handleRepoStepsUpdate stores the steps found for the visible PR checks,
+// matched by node ID. Checks the lookup did not cover (no longer visible,
+// or replaced since) keep what they have.
+//
+// A failed lookup is non-fatal: the steps already on screen stay, the error
+// is surfaced via m.fetchErrSteps for the footer, and the next poll's
+// lookup runs as usual.
+func (m *RepoModel) handleRepoStepsUpdate(msg RepoStepsUpdateMsg) (tea.Model, tea.Cmd) {
+	if msg.Err != nil {
+		m.fetchErrSteps = msg.Err
+		m.fetchErrStepsAt = time.Now()
+		debug.Log("repo steps fetch error", "err", msg.Err)
+		return m, nil
+	}
+
+	// The minimum across sources, as in the other two handlers. A steps
+	// lookup only ever follows a successful checks update, so the zero
+	// default before the first response has been replaced by now.
+	if msg.RateLimitRemaining < m.rateLimitRemaining {
+		m.rateLimitRemaining = msg.RateLimitRemaining
+	}
+	m.fetchErrSteps = nil
+	m.fetchErrStepsAt = time.Time{}
+
+	for prNum, pr := range m.prs {
+		for i, cr := range pr.CheckRuns {
+			found, ok := msg.Steps[cr.CheckRunNodeID]
+			if !ok {
+				continue
+			}
+			cr.Steps, cr.StepsOmitted = found.Steps, found.Omitted
+			pr.CheckRuns[i] = cr
+		}
+		m.prs[prNum] = pr
+	}
+
+	debug.Log("repo steps update", "check_runs", len(msg.Steps),
 		"rate_limit_remaining", msg.RateLimitRemaining)
 
 	return m, nil
@@ -390,6 +521,19 @@ func fetchRepoCheckRuns(ctx context.Context, token, host, owner, repo string) te
 		prData, rateLimit, err := ghclient.FetchRepoCheckRunsGraphQL(ctx, token, host, owner, repo)
 		return RepoChecksUpdateMsg{
 			PRData:             prData,
+			RateLimitRemaining: rateLimit,
+			Err:                err,
+		}
+	}
+}
+
+// fetchRepoSteps looks up the workflow steps of PR checks by their node IDs
+// (issue #651).
+func fetchRepoSteps(ctx context.Context, token, host string, nodeIDs []string) tea.Cmd {
+	return func() tea.Msg {
+		steps, rateLimit, err := ghclient.FetchRepoCheckRunSteps(ctx, token, host, nodeIDs)
+		return RepoStepsUpdateMsg{
+			Steps:              steps,
 			RateLimitRemaining: rateLimit,
 			Err:                err,
 		}

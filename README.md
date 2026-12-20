@@ -369,7 +369,7 @@ Branch: main
     ✓ CI / deploy                                          50s
     ◐ Release / publish (workflow_dispatch)              1m 05s
 
-Press q to quit
+Press s to show steps, q to quit
 ```
 
 PR groups show each check's queue latency, runtime, and historical average
@@ -382,6 +382,16 @@ workflow and keeps its event as an annotation. A commit fades out as a unit
 once all of its runs have finished. Transient fetch errors (e.g. 504
 Gateway Timeout) do not replace the screen: the last good state stays
 visible with a red error line so polling can self-heal.
+
+Press `s` to list the steps within each job, under the jobs of PR groups and
+commits alike: which step a job has reached, how long each step took or has
+been running, and which steps are still waiting. A job with more than 30
+steps shows the step in progress and the steps after it, leaving out its
+earliest finished steps and noting how many. Checks that have no steps
+(third-party apps, commit statuses) look the same either way. Steps are
+hidden by default; with them showing, each refresh of the PR checks is
+followed by one extra API request for every fifty checks whose steps are
+still changing.
 
 ### Scroll through long output
 

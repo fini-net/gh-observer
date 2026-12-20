@@ -12,6 +12,8 @@ import (
 )
 
 // WorkflowJobInfo contains status data for a single job within a workflow run.
+// Steps is the job's workflow steps as REST reports them, including the
+// ones that have not started (issue #651); it is empty when there are none.
 type WorkflowJobInfo struct {
 	Name         string
 	WorkflowName string
@@ -22,6 +24,7 @@ type WorkflowJobInfo struct {
 	HTMLURL      string
 	RunID        int64
 	WorkflowID   int64
+	Steps        []StepInfo
 }
 
 // RunInfo contains metadata about a workflow run (for the header display).
@@ -269,8 +272,37 @@ func convertWorkflowJob(job *github.WorkflowJob) WorkflowJobInfo {
 	}
 	info.StartedAt = job.StartedAt
 	info.CompletedAt = job.CompletedAt
+	info.Steps = convertJobSteps(job.Steps)
 
 	return info
+}
+
+// convertJobSteps maps a REST job's steps to StepInfo, lowercasing the
+// status and conclusion like every other status the app carries.
+func convertJobSteps(steps []*github.TaskStep) []StepInfo {
+	var out []StepInfo
+	for _, step := range steps {
+		if step == nil {
+			continue
+		}
+		out = append(out, StepInfo{
+			Name:        step.GetName(),
+			Status:      strings.ToLower(step.GetStatus()),
+			Conclusion:  strings.ToLower(step.GetConclusion()),
+			StartedAt:   timestampToTime(step.StartedAt),
+			CompletedAt: timestampToTime(step.CompletedAt),
+		})
+	}
+	return out
+}
+
+// timestampToTime converts an optional REST timestamp to an optional time.
+func timestampToTime(ts *github.Timestamp) *time.Time {
+	if ts == nil {
+		return nil
+	}
+	t := ts.Time
+	return &t
 }
 
 // WorkflowJobInfoToCheckRuns converts a slice of WorkflowJobInfo to CheckRunInfo
@@ -286,6 +318,7 @@ func WorkflowJobInfoToCheckRuns(jobs []WorkflowJobInfo) []CheckRunInfo {
 			DetailsURL:    job.HTMLURL,
 			WorkflowRunID: job.RunID,
 			WorkflowID:    job.WorkflowID,
+			Steps:         job.Steps,
 		}
 		if job.StartedAt != nil {
 			t := job.StartedAt.Time

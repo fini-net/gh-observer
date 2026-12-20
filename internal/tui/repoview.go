@@ -96,17 +96,26 @@ func (m RepoModel) renderFooter() string {
 
 	// Non-fatal fetch error status line. The last good state remains on
 	// screen above this line; polling continues and the relevant source's
-	// line clears on its next success. The two fetch sources (GraphQL PR
-	// checks and REST standalone runs) track errors independently so a
-	// success from one cannot mask an ongoing error from the other. Render
-	// whichever source's error is most recent, prefixed by the source.
+	// line clears on its next success. The fetch sources (GraphQL PR
+	// checks, REST standalone runs, and the steps lookup) track errors
+	// independently so a success from one cannot mask an ongoing error
+	// from another. Render whichever source's error is most recent,
+	// prefixed by the source.
 	var err error
 	var errAt time.Time
 	var source string
-	if !m.fetchErrChecksAt.IsZero() && (m.fetchErrRunsAt.IsZero() || m.fetchErrChecksAt.After(m.fetchErrRunsAt)) {
-		err, errAt, source = m.fetchErrChecks, m.fetchErrChecksAt, "PR checks"
-	} else if m.fetchErrRuns != nil {
-		err, errAt, source = m.fetchErrRuns, m.fetchErrRunsAt, "Repo runs"
+	for _, s := range []struct {
+		err    error
+		at     time.Time
+		source string
+	}{
+		{m.fetchErrChecks, m.fetchErrChecksAt, "PR checks"},
+		{m.fetchErrRuns, m.fetchErrRunsAt, "Repo runs"},
+		{m.fetchErrSteps, m.fetchErrStepsAt, "Steps"},
+	} {
+		if s.err != nil && (err == nil || s.at.After(errAt)) {
+			err, errAt, source = s.err, s.at, s.source
+		}
 	}
 	if err != nil {
 		errText := truncateFetchError(err.Error(), 70)
@@ -122,11 +131,22 @@ func (m RepoModel) renderFooter() string {
 			b.WriteString(m.scrollHint())
 			b.WriteString("\n")
 		} else {
-			b.WriteString("Press q to quit\n")
+			b.WriteString(m.quitHint())
+			b.WriteString("\n")
 		}
 	}
 
 	return b.String()
+}
+
+// quitHint is the footer's one-line hint while the view fits the terminal.
+// It names the steps toggle (issue #651) along with quitting; when the view
+// scrolls, scrollHint's key list mentions the same key instead.
+func (m RepoModel) quitHint() string {
+	if m.showSteps {
+		return "Press s to hide steps, q to quit"
+	}
+	return "Press s to show steps, q to quit"
 }
 
 // truncateFetchError shortens an error message to fit within maxWidth terminal
@@ -160,10 +180,12 @@ func (m RepoModel) renderPRGroup(b *strings.Builder, prNum int, prData PRViewDat
 	// keep the elapsed-runtime ordering (issue #574).
 	SortCheckRuns(merged, nil)
 	widths := CalculateColumnWidths(merged, prData.CycleStartTime, nil)
+	stepWidths := calculateStepColumnWidths(merged)
 
 	for _, check := range merged {
 		line := m.renderRepoCheckRun(check, prData.CycleStartTime, widths)
 		b.WriteString(line)
+		b.WriteString(m.renderSteps(check, stepWidths))
 	}
 
 	b.WriteString("\n")
@@ -214,8 +236,14 @@ func (m RepoModel) renderBranchGroup(b *strings.Builder, branch branchGroup) {
 
 		rows := commit.jobRows()
 		widths := calculateBranchRunColumnWidths(rows)
+		jobs := make([]ghclient.CheckRunInfo, len(rows))
+		for i, row := range rows {
+			jobs[i] = row.job
+		}
+		stepWidths := calculateStepColumnWidths(jobs)
 		for _, row := range rows {
 			b.WriteString(m.renderBranchRunJob(row, widths))
+			b.WriteString(m.renderSteps(row.job, stepWidths))
 		}
 	}
 
@@ -590,6 +618,172 @@ func (m RepoModel) renderBranchRunJob(row branchJobRow, widths branchRunColumnWi
 	}
 
 	return "    " + styledIcon + " " + styledName + "  " + styledDuration + "\n"
+}
+
+// maxStepsShown caps how many of a job's steps are listed under it. A job
+// with more shows the ones that matter now (stepWindow) rather than its
+// first ones.
+const maxStepsShown = 30
+
+// renderSteps renders a check's workflow steps beneath its job row, six
+// spaces in, when the steps toggle is on (issue #651): each step with its
+// icon, name, and duration, in the styles jobs use. Returns "" when steps
+// are hidden or the check has none (third-party check runs, commit
+// statuses), leaving such checks rendered exactly as without the toggle.
+func (m RepoModel) renderSteps(check ghclient.CheckRunInfo, widths stepColumnWidths) string {
+	if !m.showSteps || len(check.Steps) == 0 {
+		return ""
+	}
+	start, end, earlier, later := stepWindow(check.Steps, check.StepsOmitted, maxStepsShown)
+
+	var b strings.Builder
+	if earlier > 0 {
+		b.WriteString(m.renderStepsNote(fmt.Sprintf("… %d step%s earlier", earlier, pluralS(earlier))))
+	}
+	for _, step := range check.Steps[start:end] {
+		b.WriteString(m.renderStep(step, widths))
+	}
+	if later > 0 {
+		b.WriteString(m.renderStepsNote(fmt.Sprintf("… %d more step%s", later, pluralS(later))))
+	}
+	return b.String()
+}
+
+// renderStepsNote renders a line standing in for steps left out of the list.
+func (m RepoModel) renderStepsNote(text string) string {
+	return "      " + m.styles.Queued.Render(text) + "\n"
+}
+
+// stepWindow picks which of a job's steps to list when there are more than
+// limit of them. A job's steps run in order, so while it runs they read
+// "finished,
+// finished, …, the one running now, the ones yet to run". That step in
+// progress and everything after it are what the viewer wants, so the window
+// keeps them and gives up the oldest finished steps first; when the steps
+// yet to run fill the window on their own, it starts at the step in
+// progress. A job that has finished shows its last steps, unless a failed
+// step falls outside them, in which case the window ends at that failure.
+//
+// omitted is the number of the job's earliest steps that were never
+// fetched (CheckRunSteps.Omitted). The results are the window's bounds in
+// steps and how many steps lie before it and after it, fetched or not.
+func stepWindow(steps []ghclient.StepInfo, omitted, limit int) (start, end, before, after int) {
+	n := len(steps)
+	before = omitted
+	if n <= limit {
+		return 0, n, before, 0
+	}
+	if cur := slices.IndexFunc(steps, func(s ghclient.StepInfo) bool {
+		return s.Status != "completed"
+	}); cur >= 0 {
+		if n-cur <= limit {
+			start = n - limit
+			return start, n, before + start, 0
+		}
+		return cur, cur + limit, before + cur, n - (cur + limit)
+	}
+	end = n
+	if failed := slices.IndexFunc(steps, func(s ghclient.StepInfo) bool {
+		return s.Status == "completed" && ghclient.FailureConclusion(s.Conclusion)
+	}); failed >= 0 && failed < n-limit {
+		end = failed + 1
+	}
+	start = max(end-limit, 0)
+	return start, end, before + start, n - end
+}
+
+// renderStep renders one step row: icon, name, and duration, with the name
+// and duration columns aligned by widths across the steps of the group.
+// A step that has not run has no duration.
+func (m RepoModel) renderStep(step ghclient.StepInfo, widths stepColumnWidths) string {
+	style := styleForCheck(step.Status, step.Conclusion, m.styles)
+
+	nameText := truncateToWidth(step.Name, widths.nameWidth)
+	namePad := max(widths.nameWidth-runewidth.StringWidth(nameText), 0)
+	nameCol := nameText + strings.Repeat(" ", namePad)
+
+	durationText := formatStepDuration(step)
+	durationPad := max(widths.durationWidth-runewidth.StringWidth(durationText), 0)
+	durationCol := strings.Repeat(" ", durationPad) + durationText
+
+	styledName := nameCol
+	if ghclient.FailureConclusion(step.Conclusion) {
+		styledName = style.Render(nameCol)
+	}
+
+	return "      " + style.Render(stepIcon(step)) + " " + styledName + "  " + style.Render(durationCol) + "\n"
+}
+
+// stepIcon is a step's icon: the check-run icon for a step that has started
+// or finished, and a dot for one that has not run yet.
+func stepIcon(step ghclient.StepInfo) string {
+	switch step.Status {
+	case "completed", "in_progress":
+		return GetCheckIcon(step.Status, step.Conclusion)
+	default:
+		return "·"
+	}
+}
+
+// formatStepDuration returns a step's running time or how long it took;
+// "-" when the step has started but its time is unknown, and "" for a
+// step that has not run.
+func formatStepDuration(step ghclient.StepInfo) string {
+	switch step.Status {
+	case "completed":
+		if step.StartedAt != nil && step.CompletedAt != nil {
+			if took := step.CompletedAt.Sub(*step.StartedAt); took > 0 {
+				return timing.FormatDuration(took)
+			}
+		}
+		return "-"
+	case "in_progress":
+		if step.StartedAt != nil {
+			if elapsed := time.Since(*step.StartedAt); elapsed > 0 {
+				return timing.FormatDuration(elapsed)
+			}
+		}
+		return "-"
+	default:
+		return ""
+	}
+}
+
+// stepColumnWidths holds widths for the two-column step layout.
+type stepColumnWidths struct {
+	nameWidth     int
+	durationWidth int
+}
+
+// calculateStepColumnWidths scans the steps of a group's checks to size the
+// name and duration columns, so the steps under every job line up. Durations
+// of steps that have not run are blank and don't count.
+func calculateStepColumnWidths(checks []ghclient.CheckRunInfo) stepColumnWidths {
+	const (
+		minNameWidth     = 20
+		maxNameWidth     = 60
+		minDurationWidth = 5
+	)
+
+	widths := stepColumnWidths{
+		nameWidth:     minNameWidth,
+		durationWidth: minDurationWidth,
+	}
+	for _, check := range checks {
+		for _, step := range check.Steps {
+			nameLen := runewidth.StringWidth(step.Name)
+			switch {
+			case nameLen > maxNameWidth:
+				widths.nameWidth = maxNameWidth
+			case nameLen > widths.nameWidth:
+				widths.nameWidth = nameLen
+			}
+			if d := runewidth.StringWidth(formatStepDuration(step)); d > widths.durationWidth {
+				widths.durationWidth = d
+			}
+		}
+	}
+	return widths
 }
 
 // styleForCheck returns the lipgloss style for a status/conclusion pair.

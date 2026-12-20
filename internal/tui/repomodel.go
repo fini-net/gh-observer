@@ -83,6 +83,16 @@ type RepoModel struct {
 
 	// Feature flags
 	enableLinks bool
+
+	// showSteps is repo mode's steps toggle (issue #651): when on, each
+	// job's workflow steps render under it. Off by default, so that API
+	// usage and the view are unchanged until the user presses `s`.
+	showSteps bool
+
+	// Steps-lookup error, tracked apart from the two fetch sources above
+	// for the same reason they are tracked apart from each other.
+	fetchErrSteps   error
+	fetchErrStepsAt time.Time
 }
 
 // NewRepoModel creates a new persistent repo-watch TUI model.
@@ -98,6 +108,12 @@ func NewRepoModel(
 ) RepoModel {
 	s := spinner.New(spinner.WithSpinner(spinner.Dot))
 
+	// The scroll hint leads with the scroll keys, then the steps toggle
+	// (issue #651), since those are the keys beyond quitting that repo
+	// mode has.
+	scroll := newScrollState()
+	scroll.hints = []string{"j/k scroll", "s steps", "^f/^b page", "^d/^u half", "gg/G top/bottom", "q quit"}
+
 	return RepoModel{
 		ctx:             ctx,
 		token:           token,
@@ -110,7 +126,7 @@ func NewRepoModel(
 		lastUpdate:      time.Now(),
 		refreshInterval: refreshInterval,
 		styles:          styles,
-		scrollState:     newScrollState(),
+		scrollState:     scroll,
 		enableLinks:     enableLinks,
 		fadeSuccess:     fadeSuccess,
 		fadeFailure:     fadeFailure,

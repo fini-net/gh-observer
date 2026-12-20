@@ -1994,6 +1994,7 @@ func resolveRepoArg(val string) (string, string, string, error) {
 - `fadeSuccess`, `fadeFailure` — fade-out windows (defaults 15m / 30m from config)
 - `fetchErrChecks` / `fetchErrRuns` + timestamps — split per-source error tracking so transient 504s from one source don't wipe the other's error state
 - `fetchReceived` — gates the rate-limit indicator and backoff so the zero-value `0` doesn't render misleadingly before the first response
+- `showSteps` — the steps toggle (issue #651), off by default; `s` flips it, and while it is on each checks update is followed by a lookup of the steps the visible checks still lack
 - embedded `scrollState` — the dashboard scrolls when it's taller than the terminal (issue #542)
 
 `ExitCode()` always returns 0; repo mode is persistent.
@@ -2018,7 +2019,8 @@ Each tick batches **both** the GraphQL PR checks fetch and the REST standalone-r
 - `RepoTickMsg` — poll timer; re-dispatches both fetches
 - `RepoChecksUpdateMsg` — `{PRData map[int]PRCheckData, RateLimitRemaining int, Err error}`
 - `RepoRunsUpdateMsg` — `{Runs []BranchRunData, RateLimitRemaining int, Err error}`
-- `spinner.TickMsg`, `tea.KeyMsg` (q/ctrl+c quit; other keys scroll)
+- `RepoStepsUpdateMsg` — `{Steps map[string]CheckRunSteps, RateLimitRemaining int, Err error}`, the workflow steps of PR checks looked up while the steps toggle is on (issue #651); branch runs' jobs need no lookup because the REST jobs response carries their steps
+- `spinner.TickMsg`, `tea.KeyMsg` (q/ctrl+c quit; `s` toggles steps; other keys scroll)
 
 ### Fade-out filtering (`handleRepoChecksUpdate`, `handleRepoRunsUpdate`)
 
@@ -2063,7 +2065,7 @@ Absent rate limits (enterprise hosts with rate limiting disabled) are normalized
 3. A standalone-runs section grouped by branch and then by commit (issue #621): each `Branch: name` header is followed by one row per head commit — the worst status of its jobs, the short SHA, the commit subject, and the time across its runs — with the jobs of every run on that commit indented below in a two-column layout. A run that was not triggered by a push is named by its workflow and keeps its event as an annotation
 4. A two-tier rate-limit indicator (red under `minRateLimitForFetch`, yellow under `rateWarningThreshold`), only rendered after the first response
 5. An optional non-fatal fetch-error status line (`[PR checks fetch error: ... — 12s ago]`, truncated via `truncateFetchError` so embedded HTML from 504s doesn't span many lines)
-6. A scroll hint (when the body overflows) or `Press q to quit`
+6. A scroll hint (when the body overflows) or the plain one-line hint; both name `s`, the steps toggle (issue #651). With steps showing, each job row is followed by its workflow steps — icon, name, duration — six spaces in, using the job styles; a job with more than 30 steps shows the step in progress and the steps after it and notes how many earlier ones it left out (`stepWindow`)
 
 `SortCheckRuns` is reused for PR checks; standalone runs are ordered by `groupStandaloneRuns()` (branches alphabetical, commits newest first, a commit's runs by run ID) and PR groups by `sortedPRNumbers()`.
 
@@ -2072,6 +2074,7 @@ Absent rate limits (enterprise hosts with rate limiting disabled) are normalized
 - `internal/github/repo.go` — `ParseRepoArg`, `GetCurrentRepo` (SSH/HTTPS remote parsing with all-underscore-segment rejection and host capture)
 - `internal/github/repo_graphql.go` — `FetchRepoCheckRunsGraphQL` fetches up to `maxPRsPerQuery` (10) most-recently-updated open PRs with their check rollups in a single query. Uses a trimmed `repoContextNode` that **omits** `annotations(first: 5)` — annotations are the most expensive field and push the query over GitHub's GraphQL cost limit on high-traffic repos. Repo mode never renders annotation boxes, so dropping them is safe and makes the query 10/10 reliable. Each PR gets its own cycle-start anchor (`max(push, creation)`, issue #518) for the queue-latency column, and its head commit OID for the dedup pass
 - `internal/github/repo_runs.go` — `FetchRepoWorkflowRuns` lists standalone runs with `ExcludePullRequests: true`, issuing two REST calls (in_progress, then recently-created within `fadeWindow`) and deduplicating. Uses RFC3339 timestamps (not date-only) so a 30m window queries the last 30 minutes, not the whole calendar day — the date-only form triggered 504s on busy repos. `fetchRepoRunPage` deliberately does **not** follow pagination for the same 504-avoidance reason: the first 100 runs is enough for the persistent view. `EnrichRepoRunsWithJobs` then fetches per-run jobs; job-enrichment failure is non-fatal (runs come back with empty `Jobs` so headers still render). Each run carries its own name as `WorkflowName` (available before its jobs load) and `UpdatedAt` (its completion time once completed), which feed the commit row and its fade window
+- `internal/github/steps.go` — `FetchRepoCheckRunSteps` looks up the workflow steps of PR checks by GraphQL node ID for the steps toggle (issue #651), one hand-built request per fifty check runs, up to four at a time. Steps cannot ride along in the batched PR query: inline they returned 502 Bad Gateway on a busy repo, while fetched this way each request costs one rate-limit point whatever it holds. Branch runs' steps come from the REST jobs response, which already carries them
 - `PRCheckData` and `BranchRunData` are the result types; `WorkflowJobInfo` and `CheckRunInfo` from PR/Run modes are reused where possible
 
 ### Configuration additions
