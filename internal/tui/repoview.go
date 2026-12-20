@@ -428,75 +428,82 @@ const waitingForJobsText = "Waiting for jobs..."
 // otherwise running; otherwise queued. Once everything has completed it
 // is cancelled if anything was; success if any job succeeded — a
 // conditionally skipped job or a path-filtered workflow doesn't take the
-// ✓ away from a commit whose other jobs passed; otherwise the least
-// successful conclusion left (skipped, then anything else). A job's own
-// conclusion is more telling than its run's (a timed-out job reads
-// "failure" at the run level), so jobs are consulted first.
+// ✓ away from a commit whose other jobs passed; otherwise skipped if
+// anything was, then neutral. A job's own conclusion is more telling than
+// its run's (a timed-out job reads "failure" at the run level), so a
+// failure seen on a job is reported over one seen on a run.
 func aggregateStatus(runs []ghclient.BranchRunData) (string, string) {
-	var (
-		jobFailure, runFailure string
-		cancelled              bool
-		succeeded              bool
-		leastNeutral           string
-		running, queued        bool
-	)
-	// rank orders completed conclusions that are neither a failure nor a
-	// success; lower is worse.
-	rank := func(conclusion string) int {
-		switch conclusion {
-		case "skipped":
-			return 1
-		default:
-			return 2
-		}
-	}
-	see := func(status, conclusion string, failure *string) {
-		switch status {
-		case "completed":
-			switch {
-			case ghclient.FailureConclusion(conclusion):
-				if *failure == "" {
-					*failure = conclusion
-				}
-			case conclusion == "cancelled":
-				cancelled = true
-			case conclusion == "success", conclusion == "":
-				succeeded = true
-			default:
-				if leastNeutral == "" || rank(conclusion) < rank(leastNeutral) {
-					leastNeutral = conclusion
-				}
-			}
-		case "in_progress":
-			running = true
-		default:
-			queued = true
-		}
-	}
+	var all, jobFailures statusTally
 	for _, run := range runs {
-		see(run.Status, run.Conclusion, &runFailure)
+		all.see(run.Status, run.Conclusion)
 		for _, job := range run.Jobs {
-			see(job.Status, job.Conclusion, &jobFailure)
+			all.see(job.Status, job.Conclusion)
+			jobFailures.see(job.Status, job.Conclusion)
 		}
 	}
+	return all.result(jobFailures.failure)
+}
 
-	failure := jobFailure
+// statusTally is a running summary of the statuses and conclusions seen so
+// far, from which aggregateStatus picks its worst-of result.
+type statusTally struct {
+	failure   string // the first failure conclusion seen
+	cancelled bool
+	succeeded bool
+	skipped   bool
+	neutral   bool
+	running   bool
+	queued    bool
+}
+
+// see records one status and its conclusion (empty while not completed).
+func (t *statusTally) see(status, conclusion string) {
+	switch status {
+	case "completed":
+		switch {
+		case ghclient.FailureConclusion(conclusion):
+			if t.failure == "" {
+				t.failure = conclusion
+			}
+		case conclusion == "cancelled":
+			t.cancelled = true
+		case conclusion == "success", conclusion == "":
+			t.succeeded = true
+		case conclusion == "skipped":
+			t.skipped = true
+		default:
+			t.neutral = true
+		}
+	case "in_progress":
+		t.running = true
+	default:
+		t.queued = true
+	}
+}
+
+// result returns the worst-of status/conclusion pair for what was seen, an
+// empty tally being queued. A preferred failure (one seen on a job) is
+// reported over the tally's own.
+func (t statusTally) result(preferredFailure string) (string, string) {
+	failure := preferredFailure
 	if failure == "" {
-		failure = runFailure
+		failure = t.failure
 	}
 	switch {
 	case failure != "":
 		return "completed", failure
-	case running:
+	case t.running:
 		return "in_progress", ""
-	case queued:
+	case t.queued:
 		return "queued", ""
-	case cancelled:
+	case t.cancelled:
 		return "completed", "cancelled"
-	case succeeded:
+	case t.succeeded:
 		return "completed", "success"
-	case leastNeutral != "":
-		return "completed", leastNeutral
+	case t.skipped:
+		return "completed", "skipped"
+	case t.neutral:
+		return "completed", "neutral"
 	default:
 		return "queued", ""
 	}
