@@ -274,7 +274,9 @@ func (m *RepoModel) handleRepoRunsUpdate(msg RepoRunsUpdateMsg) (tea.Model, tea.
 		}
 	}
 
-	visible := append(prOwned, fadeRunsByCommit(standalone, now, m.fadeSuccess, m.fadeFailure)...)
+	visible := make([]ghclient.BranchRunData, 0, len(prOwned)+len(standalone))
+	visible = append(visible, prOwned...)
+	visible = append(visible, fadeRunsByCommit(standalone, now, m.fadeSuccess, m.fadeFailure)...)
 	m.standaloneRuns = m.dedupeAndAttachExtraJobs(visible)
 
 	debug.Log("repo runs update", "total", len(msg.Runs), "visible", len(visible),
@@ -307,7 +309,10 @@ func isActiveBranchRun(status string) bool {
 //
 // Input order is preserved, with a commit's runs kept adjacent. Runs with an
 // empty HeadSHA share one group: REST always reports head_sha, so this only
-// groups test fixtures that never set one.
+// groups test fixtures that never set one. Only the runs that were fetched
+// take part: FetchRepoWorkflowRuns returns active runs and runs created
+// within the fade window, so an older finished sibling that has already
+// dropped out of that query doesn't hold its commit on screen.
 func fadeRunsByCommit(runs []ghclient.BranchRunData, now time.Time, fadeSuccess, fadeFailure time.Duration) []ghclient.BranchRunData {
 	type commit struct {
 		runs           []ghclient.BranchRunData
@@ -359,9 +364,12 @@ func fadeRunsByCommit(runs []ghclient.BranchRunData, now time.Time, fadeSuccess,
 	return visible
 }
 
-// runCompletionTime returns when a completed run finished: UpdatedAt, which
-// REST sets to the completion time. RunStartedAt is the fallback for runs
-// from before the field was carried (fixtures); the zero time means unknown.
+// runCompletionTime returns when a completed run finished, as far as REST
+// reports it: UpdatedAt, which is set when the run completes. It can move
+// later (a re-run also makes the run active again, when its age no longer
+// matters), so it is a close approximation rather than a guarantee.
+// RunStartedAt is the fallback for runs from before the field was carried
+// (fixtures); the zero time means unknown.
 func runCompletionTime(run ghclient.BranchRunData) time.Time {
 	if !run.UpdatedAt.IsZero() {
 		return run.UpdatedAt

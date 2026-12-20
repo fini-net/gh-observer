@@ -225,11 +225,11 @@ func (m RepoModel) renderBranchGroup(b *strings.Builder, branch branchGroup) {
 // renderCommitHeader renders the commit row: icon, short SHA, title and the
 // time across the commit's runs, indented two spaces under the branch header.
 func (m RepoModel) renderCommitHeader(b *strings.Builder, commit commitGroup) {
-	status, conclusion := aggregateStatus(commit.Runs)
+	status, conclusion := aggregateStatus(commit.runs)
 	icon := GetCheckIcon(status, conclusion)
 	style := styleForCheck(status, conclusion, m.styles)
 
-	sha := commit.SHA
+	sha := commit.sha
 	switch {
 	case len(sha) > shortSHALength:
 		sha = sha[:shortSHALength]
@@ -245,7 +245,7 @@ func (m RepoModel) renderCommitHeader(b *strings.Builder, commit commitGroup) {
 	}
 
 	fmt.Fprintf(b, "  %s %s  %s\n", style.Render(icon), style.Render(text),
-		style.Render(formatCommitDuration(commit.Runs)))
+		style.Render(formatCommitDuration(commit.runs)))
 }
 
 // branchGroup is one "Branch:" section of the standalone runs.
@@ -258,8 +258,8 @@ type branchGroup struct {
 // ordering key. earliest is the earliest CreatedAt among the runs (zero when
 // none reports one), so commits sort newest first.
 type commitGroup struct {
-	SHA      string
-	Runs     []ghclient.BranchRunData
+	sha      string
+	runs     []ghclient.BranchRunData
 	earliest time.Time
 }
 
@@ -292,10 +292,10 @@ func (m RepoModel) groupStandaloneRuns() []branchGroup {
 		}
 		commit, ok := commits[run.HeadSHA]
 		if !ok {
-			commit = &commitGroup{SHA: run.HeadSHA}
+			commit = &commitGroup{sha: run.HeadSHA}
 			commits[run.HeadSHA] = commit
 		}
-		commit.Runs = append(commit.Runs, run)
+		commit.runs = append(commit.runs, run)
 		if !run.CreatedAt.IsZero() && (commit.earliest.IsZero() || run.CreatedAt.Before(commit.earliest)) {
 			commit.earliest = run.CreatedAt
 		}
@@ -306,8 +306,8 @@ func (m RepoModel) groupStandaloneRuns() []branchGroup {
 	for _, name := range names {
 		group := branchGroup{Name: name}
 		for _, commit := range branches[name] {
-			sort.SliceStable(commit.Runs, func(i, j int) bool {
-				return commit.Runs[i].RunID < commit.Runs[j].RunID
+			sort.SliceStable(commit.runs, func(i, j int) bool {
+				return commit.runs[i].RunID < commit.runs[j].RunID
 			})
 			group.Commits = append(group.Commits, *commit)
 		}
@@ -325,7 +325,7 @@ func (m RepoModel) groupStandaloneRuns() []branchGroup {
 func (c commitGroup) newerThan(o commitGroup) bool {
 	switch {
 	case c.earliest.IsZero() && o.earliest.IsZero():
-		return c.SHA < o.SHA
+		return c.sha < o.sha
 	case c.earliest.IsZero():
 		return false
 	case o.earliest.IsZero():
@@ -333,14 +333,14 @@ func (c commitGroup) newerThan(o commitGroup) bool {
 	case !c.earliest.Equal(o.earliest):
 		return c.earliest.After(o.earliest)
 	default:
-		return c.SHA < o.SHA
+		return c.sha < o.sha
 	}
 }
 
 // titledFromPush reports whether the commit is named after one of its push
 // runs, whose DisplayTitle is the commit's subject line.
 func (c commitGroup) titledFromPush() bool {
-	for _, run := range c.Runs {
+	for _, run := range c.runs {
 		if run.Event == "push" && firstLine(run.DisplayTitle) != "" {
 			return true
 		}
@@ -356,7 +356,7 @@ func (c commitGroup) titledFromPush() bool {
 // each listed once, in the order their runs appear.
 func (c commitGroup) title() string {
 	if c.titledFromPush() {
-		for _, run := range c.Runs {
+		for _, run := range c.runs {
 			if run.Event == "push" {
 				if subject := firstLine(run.DisplayTitle); subject != "" {
 					return subject
@@ -366,7 +366,7 @@ func (c commitGroup) title() string {
 	}
 
 	var names, events []string
-	for _, run := range c.Runs {
+	for _, run := range c.runs {
 		name := run.WorkflowName
 		if name == "" {
 			name = run.DisplayTitle
@@ -396,7 +396,7 @@ func (c commitGroup) title() string {
 func (c commitGroup) jobRows() []branchJobRow {
 	annotate := c.titledFromPush()
 	var rows []branchJobRow
-	for _, run := range c.Runs {
+	for _, run := range c.runs {
 		suffix := ""
 		if annotate && run.Event != "push" && run.Event != "" {
 			suffix = fmt.Sprintf(" (%s)", run.Event)
@@ -425,33 +425,32 @@ const waitingForJobsText = "Waiting for jobs..."
 // aggregateStatus folds a commit's runs and their jobs into the synthetic
 // status/conclusion pair its row is drawn with, so the row reuses
 // GetCheckIcon and styleForCheck. It is worst-of: any failed run or job;
-// otherwise running; otherwise queued; otherwise the least successful
-// completed conclusion (cancelled, then skipped, then anything else that
-// is not success); success only when everything succeeded. A job's own
+// otherwise running; otherwise queued. Once everything has completed it
+// is cancelled if anything was; success if any job succeeded — a
+// conditionally skipped job or a path-filtered workflow doesn't take the
+// ✓ away from a commit whose other jobs passed; otherwise the least
+// successful conclusion left (skipped, then anything else). A job's own
 // conclusion is more telling than its run's (a timed-out job reads
 // "failure" at the run level), so jobs are consulted first.
 func aggregateStatus(runs []ghclient.BranchRunData) (string, string) {
 	var (
-		any             bool
-		jobFailure      string
-		runFailure      string
-		leastSuccess    string
-		running, queued bool
+		jobFailure, runFailure string
+		cancelled              bool
+		succeeded              bool
+		leastNeutral           string
+		running, queued        bool
 	)
 	// rank orders completed conclusions that are neither a failure nor a
 	// success; lower is worse.
 	rank := func(conclusion string) int {
 		switch conclusion {
-		case "cancelled":
-			return 1
 		case "skipped":
-			return 2
+			return 1
 		default:
-			return 3
+			return 2
 		}
 	}
 	see := func(status, conclusion string, failure *string) {
-		any = true
 		switch status {
 		case "completed":
 			switch {
@@ -459,10 +458,13 @@ func aggregateStatus(runs []ghclient.BranchRunData) (string, string) {
 				if *failure == "" {
 					*failure = conclusion
 				}
+			case conclusion == "cancelled":
+				cancelled = true
 			case conclusion == "success", conclusion == "":
+				succeeded = true
 			default:
-				if leastSuccess == "" || rank(conclusion) < rank(leastSuccess) {
-					leastSuccess = conclusion
+				if leastNeutral == "" || rank(conclusion) < rank(leastNeutral) {
+					leastNeutral = conclusion
 				}
 			}
 		case "in_progress":
@@ -489,10 +491,12 @@ func aggregateStatus(runs []ghclient.BranchRunData) (string, string) {
 		return "in_progress", ""
 	case queued:
 		return "queued", ""
-	case leastSuccess != "":
-		return "completed", leastSuccess
-	case any:
+	case cancelled:
+		return "completed", "cancelled"
+	case succeeded:
 		return "completed", "success"
+	case leastNeutral != "":
+		return "completed", leastNeutral
 	default:
 		return "queued", ""
 	}

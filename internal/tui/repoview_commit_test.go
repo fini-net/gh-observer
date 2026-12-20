@@ -66,12 +66,48 @@ func TestFormatCommitDuration(t *testing.T) {
 			},
 			want: "-",
 		},
+		{
+			name: "start in the future",
+			runs: []ghclient.BranchRunData{
+				{Status: "in_progress", RunStartedAt: now.Add(1 * time.Hour)},
+			},
+			want: "-",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := formatCommitDuration(tt.runs); got != tt.want {
 				t.Errorf("formatCommitDuration() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCommitGroupNewerThan(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	commit := func(sha string, earliest time.Time) commitGroup {
+		return commitGroup{sha: sha, earliest: earliest}
+	}
+
+	tests := []struct {
+		name string
+		a, b commitGroup
+		want bool
+	}{
+		{"later creation first", commit("zzzz", t0.Add(2*time.Minute)), commit("aaaa", t0), true},
+		{"earlier creation last", commit("aaaa", t0), commit("zzzz", t0.Add(2*time.Minute)), false},
+		{"same creation breaks tie on SHA", commit("aaaa", t0), commit("zzzz", t0), true},
+		{"same creation loses tie on SHA", commit("zzzz", t0), commit("aaaa", t0), false},
+		{"no creation time sorts last", commit("aaaa", time.Time{}), commit("zzzz", t0), false},
+		{"known creation sorts first", commit("zzzz", t0), commit("aaaa", time.Time{}), true},
+		{"neither has a creation time, lower SHA first", commit("aaaa", time.Time{}), commit("zzzz", time.Time{}), true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.a.newerThan(tt.b); got != tt.want {
+				t.Errorf("newerThan() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -184,7 +220,7 @@ func TestGroupStandaloneRuns(t *testing.T) {
 	var got []string
 	for _, branch := range m.groupStandaloneRuns() {
 		for _, commit := range branch.Commits {
-			got = append(got, fmt.Sprintf("%s/%s %v", branch.Name, commit.SHA, runIDs(commit.Runs)))
+			got = append(got, fmt.Sprintf("%s/%s %v", branch.Name, commit.sha, runIDs(commit.runs)))
 		}
 	}
 
@@ -326,7 +362,7 @@ func TestRenderCommitHeader(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var b strings.Builder
-			m.renderCommitHeader(&b, commitGroup{SHA: sha, Runs: tt.runs})
+			m.renderCommitHeader(&b, commitGroup{sha: sha, runs: tt.runs})
 			out := stripANSI(b.String())
 			if !strings.Contains(out, tt.wantSubstr) {
 				t.Errorf("output missing %q, got:\n%s", tt.wantSubstr, out)
@@ -442,16 +478,37 @@ func TestAggregateStatus(t *testing.T) {
 			wantConclusion: "skipped",
 		},
 		{
+			name:           "skipped and neutral jobs don't spoil a success",
+			runs:           []ghclient.BranchRunData{{Status: "completed", Conclusion: "success", Jobs: []ghclient.CheckRunInfo{success, job("completed", "skipped"), job("completed", "neutral")}}},
+			wantStatus:     "completed",
+			wantConclusion: "success",
+		},
+		{
+			name: "a skipped workflow doesn't spoil a successful sibling",
+			runs: []ghclient.BranchRunData{
+				{Status: "completed", Conclusion: "success", Jobs: []ghclient.CheckRunInfo{success}},
+				{Status: "completed", Conclusion: "skipped", Jobs: []ghclient.CheckRunInfo{job("completed", "skipped")}},
+			},
+			wantStatus:     "completed",
+			wantConclusion: "success",
+		},
+		{
+			name:           "neutral when nothing succeeded, was skipped, or failed",
+			runs:           []ghclient.BranchRunData{{Status: "completed", Conclusion: "neutral", Jobs: []ghclient.CheckRunInfo{job("completed", "neutral")}}},
+			wantStatus:     "completed",
+			wantConclusion: "neutral",
+		},
+		{
 			name:           "cancelled outranks skipped",
 			runs:           []ghclient.BranchRunData{{Status: "completed", Conclusion: "cancelled", Jobs: []ghclient.CheckRunInfo{job("completed", "skipped"), job("completed", "cancelled")}}},
 			wantStatus:     "completed",
 			wantConclusion: "cancelled",
 		},
 		{
-			name:           "neutral when nothing was skipped or cancelled",
-			runs:           []ghclient.BranchRunData{{Status: "completed", Conclusion: "success", Jobs: []ghclient.CheckRunInfo{job("completed", "neutral"), success}}},
+			name:           "cancelled outranks success",
+			runs:           []ghclient.BranchRunData{{Status: "completed", Conclusion: "cancelled", Jobs: []ghclient.CheckRunInfo{success, job("completed", "cancelled")}}},
 			wantStatus:     "completed",
-			wantConclusion: "neutral",
+			wantConclusion: "cancelled",
 		},
 	}
 
@@ -510,7 +567,7 @@ func TestCommitTitle(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := (commitGroup{Runs: tt.runs}).title(); got != tt.want {
+			if got := (commitGroup{runs: tt.runs}).title(); got != tt.want {
 				t.Errorf("title() = %q, want %q", got, tt.want)
 			}
 		})
@@ -569,7 +626,7 @@ func TestCommitJobRows(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows := (commitGroup{Runs: tt.runs}).jobRows()
+			rows := (commitGroup{runs: tt.runs}).jobRows()
 			var got, waiting []string
 			for _, row := range rows {
 				got = append(got, row.label)

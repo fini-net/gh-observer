@@ -21,9 +21,10 @@ import (
 // WorkflowName starts as the run-level name from REST (always present,
 // even for a queued run whose jobs have not loaded) and is replaced by the
 // first job's workflow name during enrichment. UpdatedAt is the run's last
-// update, which for a completed run is its completion time — the anchor for
-// per-commit fade-out (issue #621); CreatedAt and RunStartedAt are when the
-// run was created and started, not when it finished.
+// update, which REST sets when a run completes — a close approximation of
+// the completion time and the anchor for per-commit fade-out (issue #621).
+// CreatedAt and RunStartedAt are when the run was created and started, not
+// when it finished.
 type BranchRunData struct {
 	RunID        int64
 	DisplayTitle string
