@@ -445,6 +445,60 @@ func TestFetchCheckRunSteps(t *testing.T) {
 		}
 	})
 
+	t.Run("a check run that no longer exists costs only its own entry", func(t *testing.T) {
+		// GitHub answers a node that is gone with null for its alias and
+		// an error naming that alias; everything else in the response is good.
+		replaced := &stepsServer{respondWith: func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Variables map[string]string `json:"variables"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"c0":        map[string]any{"steps": json.RawMessage(fake.canned["CR_running"])},
+					"c1":        nil,
+					"rateLimit": map[string]int{"limit": 5000, "remaining": 4700},
+				},
+				"errors": []map[string]any{{
+					"type": "NOT_FOUND", "path": []string{"c1"}, "message": "Could not resolve to a node",
+				}},
+			})
+		}}
+		url, client := replaced.start(t)
+		got, rate, err := fetchCheckRunSteps(ctx, client, url, []string{"CR_a", "CR_b"})
+		if err != nil {
+			t.Fatalf("fetchCheckRunSteps error: %v; a missing check run should cost nothing but its own entry", err)
+		}
+		if rate != 4700 {
+			t.Errorf("rate limit = %d, want 4700", rate)
+		}
+		if len(got["CR_a"].Steps) != 3 {
+			t.Errorf("the check run that exists got %+v, want its 3 steps", got["CR_a"])
+		}
+		if found, ok := got["CR_b"]; ok {
+			t.Errorf("the check run that is gone got an entry: %+v", found)
+		}
+
+		t.Run("but an error of another kind fails the request", func(t *testing.T) {
+			for _, bad := range []struct{ kind, path string }{
+				{"FORBIDDEN", "c1"}, {"NOT_FOUND", "elsewhere"}, {"NOT_FOUND", "c9"},
+			} {
+				failing := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"data":   map[string]any{"c0": nil, "c1": nil},
+						"errors": []map[string]any{{"type": bad.kind, "path": []string{bad.path}, "message": "nope"}},
+					})
+				}}
+				url, client := failing.start(t)
+				if _, _, err := fetchCheckRunSteps(ctx, client, url, []string{"CR_a", "CR_b"}); err == nil {
+					t.Errorf("an error of type %s at %s gave no error, want the request to fail", bad.kind, bad.path)
+				}
+			}
+		})
+	})
+
 	t.Run("an unreachable endpoint is an error", func(t *testing.T) {
 		server := httptest.NewServer(&stepsServer{})
 		url, client := server.URL, server.Client()

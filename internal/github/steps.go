@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,7 +67,10 @@ const (
 // — a check run with no steps (a third-party app's) maps to an empty entry
 // — the lowest rate-limit remaining seen, and an error if any request
 // failed, along with whatever the other requests found; the rate limit is
-// then the lowest seen by the requests that succeeded.
+// then the lowest seen by the requests that succeeded. A check run that no
+// longer exists (its run was re-run since the checks were read) gets no
+// entry rather than an error: GitHub reports it as a NOT_FOUND error for
+// its alias alone, and the rest of the response is good.
 //
 // This is a hand-built request rather than a githubv4 query struct because
 // the number of check runs varies and each needs its own aliased `node`
@@ -191,24 +195,35 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 
 	var response struct {
 		Data map[string]json.RawMessage `json:"data"`
-		// "type" distinguishes a rate-limit error from the rest, for logs.
+		// An error's type and path tell a check run that is not found from a
+		// failure of the request.
 		Errors []struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
+			Message string   `json:"message"`
+			Type    string   `json:"type"`
+			Path    []string `json:"path"`
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return stepsChunkResult{err: fmt.Errorf("decoding steps response: %w", err)}
 	}
-	if len(response.Errors) > 0 {
-		messages := make([]error, len(response.Errors))
-		for i, e := range response.Errors {
-			kind := e.Type
-			if kind != "" {
-				kind = " (" + kind + ")"
-			}
-			messages[i] = fmt.Errorf("%s%s", e.Message, kind)
+	// An error naming one of this request's check runs as not found means
+	// that check run is gone (its run was re-run since the checks were
+	// read): it gets no entry, and the rest of the response is still good.
+	// Any other error fails the whole request.
+	gone := make(map[string]bool)
+	var messages []error
+	for _, e := range response.Errors {
+		if e.Type == "NOT_FOUND" && len(e.Path) == 1 && aliasIn(len(ids), e.Path[0]) {
+			gone[e.Path[0]] = true
+			continue
 		}
+		kind := e.Type
+		if kind != "" {
+			kind = " (" + kind + ")"
+		}
+		messages = append(messages, fmt.Errorf("%s%s", e.Message, kind))
+	}
+	if len(messages) > 0 {
 		return stepsChunkResult{err: fmt.Errorf("steps query: %w", errors.Join(messages...))}
 	}
 
@@ -230,12 +245,15 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 	}
 
 	for i, id := range ids {
-		raw, ok := response.Data[fmt.Sprintf("c%d", i)]
+		alias := fmt.Sprintf("c%d", i)
+		if gone[alias] {
+			continue
+		}
+		raw, ok := response.Data[alias]
 		if !ok {
 			return stepsChunkResult{err: fmt.Errorf("steps response has no result for check run %d", i)}
 		}
-		// A check run that no longer exists (its run was re-run and
-		// replaced) comes back as JSON null: nothing found, no error.
+		// A check run with no steps comes back as JSON null steps.
 		var node struct {
 			Steps struct {
 				TotalCount int `json:"totalCount"`
@@ -268,6 +286,15 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 		result.found[id] = CheckRunSteps{Steps: steps, Omitted: omitted}
 	}
 	return result
+}
+
+// aliasIn reports whether name is one of the first n aliases (c0, c1, ...).
+func aliasIn(n int, name string) bool {
+	if len(name) < 2 || name[0] != 'c' {
+		return false
+	}
+	i, err := strconv.Atoi(name[1:])
+	return err == nil && i >= 0 && i < n
 }
 
 // maxStepsResponseBytes bounds how much of a steps response is read.

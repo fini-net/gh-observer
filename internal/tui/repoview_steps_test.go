@@ -555,6 +555,61 @@ func TestRepoChecksUpdateCarriesStepsAndFetchesMissingOnes(t *testing.T) {
 	})
 }
 
+func TestFinishedJobGetsItsFinalSteps(t *testing.T) {
+	// Steps found while a job is running are a snapshot of it in motion.
+	// When the job finishes, they must not pass for its final steps.
+	now := time.Now()
+	m := makeRepoModelForRender()
+	m.showSteps = true
+	m.fetchReceived = true
+	m.rateLimitRemaining = 4000
+	job := func(status string) ghclient.CheckRunInfo {
+		cr := ghclient.CheckRunInfo{
+			Name: "build", WorkflowName: "CI", Status: status, CheckRunNodeID: "CR_1",
+			StartedAt: ptrTime(now.Add(-2 * time.Minute)),
+		}
+		if status == "completed" {
+			cr.Conclusion, cr.CompletedAt = "success", ptrTime(now)
+		}
+		return cr
+	}
+	running, finished := job("in_progress"), job("completed")
+	running.Steps, running.StepsFetched = makeSteps("s", "completed", "in_progress", "pending"), true
+	final := makeSteps("s", "completed", "completed", "completed")
+	checks := func(check ghclient.CheckRunInfo) RepoChecksUpdateMsg {
+		return RepoChecksUpdateMsg{PRData: map[int]ghclient.PRCheckData{1: {Number: 1, Title: "One", CheckRuns: []ghclient.CheckRunInfo{check}}}}
+	}
+	m.prs = map[int]PRViewData{1: {Title: "One", CycleStartTime: now, CheckRuns: []ghclient.CheckRunInfo{running}}}
+
+	// Still running: nothing new to look up beyond the usual refresh.
+	newModel, _ := m.Update(checks(running))
+	rm := repoModelFrom(t, newModel)
+	if !rm.prs[1].CheckRuns[0].StepsFetched {
+		t.Error("a running job that was answered should stay answered while it runs")
+	}
+
+	// The job finishes: its final steps are looked up, and until they
+	// arrive the last snapshot stays on screen rather than vanishing.
+	newModel, cmd := rm.Update(checks(finished))
+	rm = repoModelFrom(t, newModel)
+	if cmd == nil {
+		t.Error("no steps lookup followed a job finishing; it would keep showing its last running steps")
+	}
+	if got := rm.prs[1].CheckRuns[0]; !got.StepsFetched && len(got.Steps) != len(running.Steps) {
+		t.Errorf("while the final steps are fetched: %d steps shown, want the %d of the last snapshot", len(got.Steps), len(running.Steps))
+	}
+	newModel, _ = rm.Update(RepoStepsUpdateMsg{Steps: map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}}})
+	rm = repoModelFrom(t, newModel)
+	if got := rm.prs[1].CheckRuns[0]; !got.StepsFetched || len(got.Steps) != len(final) {
+		t.Errorf("after the lookup: %d steps, fetched %v; want the job's %d final steps", len(got.Steps), got.StepsFetched, len(final))
+	}
+
+	// A finished job that has been answered is not asked about again.
+	if _, cmd := rm.Update(checks(finished)); cmd != nil {
+		t.Error("a finished job was looked up again after it already got its final steps")
+	}
+}
+
 func TestRepoStepsUpdate(t *testing.T) {
 	now := time.Now()
 	steps := makeSteps("s", "completed", "in_progress")

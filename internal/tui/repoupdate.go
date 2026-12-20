@@ -211,9 +211,16 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 			continue
 		}
 		for i := range visible {
-			if prev, ok := held[visible[i].CheckRunNodeID]; ok {
-				visible[i].Steps, visible[i].StepsOmitted, visible[i].StepsFetched = prev.Steps, prev.StepsOmitted, prev.StepsFetched
+			prev, ok := held[visible[i].CheckRunNodeID]
+			if !ok {
+				continue
 			}
+			visible[i].Steps, visible[i].StepsOmitted = prev.Steps, prev.StepsOmitted
+			// Steps are answered for a job in the state it was in. While
+			// its state is unchanged the answer stands; when it changes,
+			// as when a running job finishes, the job is looked up once
+			// more, so it doesn't show the steps of a moment ago for good.
+			visible[i].StepsFetched = prev.StepsFetched && prev.Status == visible[i].Status
 		}
 		view := PRViewData{
 			Title:          stripVariationSelectors(prData.Title),
