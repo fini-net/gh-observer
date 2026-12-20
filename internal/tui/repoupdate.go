@@ -200,9 +200,14 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 	return m, nil
 }
 
-// handleRepoRunsUpdate applies the same fade-out logic to standalone runs and
-// stores the survivors in m.standaloneRuns. Active runs are always kept;
-// completed runs are kept if RunStartedAt is within the fade window.
+// handleRepoRunsUpdate applies fade-out to standalone runs and stores the
+// survivors in m.standaloneRuns. Runs are always kept while active. Once
+// every run on a commit has completed, the commit fades as a unit
+// (fadeRunsByCommit, issue #621) so one push's workflows can't vanish one
+// at a time. Runs whose commit belongs to a tracked PR keep the older
+// per-run rule — a completed run stays while RunStartedAt is within the
+// fade window — because their leftover jobs are attached under the PR, not
+// shown as a commit group.
 //
 // After fade-out, dedupeAndAttachExtraJobs reconciles the runs against the PR
 // section (issue #331): jobs whose (HeadSHA, WorkflowName, Name) already appear
@@ -239,10 +244,22 @@ func (m *RepoModel) handleRepoRunsUpdate(msg RepoRunsUpdateMsg) (tea.Model, tea.
 	m.fetchReceived = true
 
 	now := time.Now()
-	var visible []ghclient.BranchRunData
+	var prOwned, standalone []ghclient.BranchRunData
 	for _, run := range msg.Runs {
+		if m.prByHeadSHA(run.HeadSHA) == 0 {
+			// Standalone commit. Every active or completed run is kept for
+			// now: whether this commit has faded is a decision about all of
+			// its runs together, made below.
+			if isActiveBranchRun(run.Status) || run.Status == "completed" {
+				standalone = append(standalone, run)
+			}
+			continue
+		}
+
+		// The commit is a tracked PR's head: its leftover jobs hang under
+		// that PR, so the run fades on its own, as before #621.
 		if isActiveBranchRun(run.Status) {
-			visible = append(visible, run)
+			prOwned = append(prOwned, run)
 			continue
 		}
 		if run.Status != "completed" {
@@ -253,10 +270,13 @@ func (m *RepoModel) handleRepoRunsUpdate(msg RepoRunsUpdateMsg) (tea.Model, tea.
 			fadeTimeout = m.fadeFailure
 		}
 		if !run.RunStartedAt.IsZero() && now.Sub(run.RunStartedAt) < fadeTimeout {
-			visible = append(visible, run)
+			prOwned = append(prOwned, run)
 		}
 	}
 
+	visible := make([]ghclient.BranchRunData, 0, len(prOwned)+len(standalone))
+	visible = append(visible, prOwned...)
+	visible = append(visible, fadeRunsByCommit(standalone, now, m.fadeSuccess, m.fadeFailure)...)
 	m.standaloneRuns = m.dedupeAndAttachExtraJobs(visible)
 
 	debug.Log("repo runs update", "total", len(msg.Runs), "visible", len(visible),
@@ -273,6 +293,88 @@ func isActiveBranchRun(status string) bool {
 		return true
 	}
 	return false
+}
+
+// fadeRunsByCommit drops standalone runs whose commit has faded from view,
+// deciding per commit rather than per run (issue #621). A single push can
+// start several workflows; fading their runs one at a time made a commit
+// partially vanish, with its remaining jobs stripped of the context of the
+// runs already gone. So the runs sharing a HeadSHA live and die together:
+//
+//   - a commit with any active run is kept whole, however long ago its
+//     other runs completed;
+//   - a commit whose runs have all completed is kept while less than one
+//     fade window has passed since the LAST of them finished — the
+//     failure window if any run failed, the success window otherwise.
+//
+// Input order is preserved, with a commit's runs kept adjacent. Runs with an
+// empty HeadSHA share one group: REST always reports head_sha, so this only
+// groups test fixtures that never set one. Only the runs that were fetched
+// take part: FetchRepoWorkflowRuns returns active runs and runs created
+// within the fade window, so an older finished sibling that has already
+// dropped out of that query doesn't hold its commit on screen.
+func fadeRunsByCommit(runs []ghclient.BranchRunData, now time.Time, fadeSuccess, fadeFailure time.Duration) []ghclient.BranchRunData {
+	type commit struct {
+		runs           []ghclient.BranchRunData
+		active         bool
+		failed         bool
+		lastCompletion time.Time
+	}
+	var order []string
+	groups := make(map[string]*commit)
+
+	for _, run := range runs {
+		sha := run.HeadSHA
+		g, ok := groups[sha]
+		if !ok {
+			g = &commit{}
+			groups[sha] = g
+			order = append(order, sha)
+		}
+		g.runs = append(g.runs, run)
+		if isActiveBranchRun(run.Status) {
+			g.active = true
+			continue
+		}
+		if ghclient.FailureConclusion(run.Conclusion) {
+			g.failed = true
+		}
+		if finished := runCompletionTime(run); finished.After(g.lastCompletion) {
+			g.lastCompletion = finished
+		}
+	}
+
+	var visible []ghclient.BranchRunData
+	for _, sha := range order {
+		g := groups[sha]
+		if g.active {
+			visible = append(visible, g.runs...)
+			continue
+		}
+		fadeTimeout := fadeSuccess
+		if g.failed {
+			fadeTimeout = fadeFailure
+		}
+		// A completed run with no timestamp at all (not from the API; only a
+		// fixture) has nothing to measure the window from and is dropped.
+		if !g.lastCompletion.IsZero() && now.Sub(g.lastCompletion) < fadeTimeout {
+			visible = append(visible, g.runs...)
+		}
+	}
+	return visible
+}
+
+// runCompletionTime returns when a completed run finished, as far as REST
+// reports it: UpdatedAt, which is set when the run completes. It can move
+// later (a re-run also makes the run active again, when its age no longer
+// matters), so it is a close approximation rather than a guarantee.
+// RunStartedAt is the fallback for runs from before the field was carried
+// (fixtures); the zero time means unknown.
+func runCompletionTime(run ghclient.BranchRunData) time.Time {
+	if !run.UpdatedAt.IsZero() {
+		return run.UpdatedAt
+	}
+	return run.RunStartedAt
 }
 
 // repoTick schedules the next RepoTickMsg after d.

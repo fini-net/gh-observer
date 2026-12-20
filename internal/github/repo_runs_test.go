@@ -82,6 +82,18 @@ func TestFetchRepoRunPageSinglePage(t *testing.T) {
 	if len(runs) > 0 && runs[0].HeadSHA != "abc" {
 		t.Errorf("runs[0].HeadSHA = %q, want %q (convertBranchRun must copy head_sha)", runs[0].HeadSHA, "abc")
 	}
+	// Issue #621: the run's own name names its workflow before any job has
+	// loaded, and updated_at is when the run finished, anchoring the
+	// per-commit fade window.
+	if len(runs) > 0 {
+		if runs[0].WorkflowName != "run" {
+			t.Errorf("runs[0].WorkflowName = %q, want %q (convertBranchRun must copy name)", runs[0].WorkflowName, "run")
+		}
+		want := time.Date(2026, time.June, 18, 0, 1, 0, 0, time.UTC)
+		if !runs[0].UpdatedAt.Equal(want) {
+			t.Errorf("runs[0].UpdatedAt = %v, want %v (convertBranchRun must copy updated_at)", runs[0].UpdatedAt, want)
+		}
+	}
 }
 
 func TestFetchRepoWorkflowRunsCreatedFilterFormat(t *testing.T) {

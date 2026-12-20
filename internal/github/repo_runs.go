@@ -15,7 +15,16 @@ import (
 // grouped by branch separately from PR check rolls.
 // HeadSHA carries the run's head commit SHA (from the REST head_sha field),
 // used by RepoModel.dedupeAndAttachExtraJobs to suppress jobs that already
-// appear in the PR section for the same commit.
+// appear in the PR section for the same commit, and by the view to group
+// runs into one commit row (issue #621).
+//
+// WorkflowName starts as the run-level name from REST (always present,
+// even for a queued run whose jobs have not loaded) and is replaced by the
+// first job's workflow name during enrichment. UpdatedAt is the run's last
+// update, which REST sets when a run completes — a close approximation of
+// the completion time and the anchor for per-commit fade-out (issue #621).
+// CreatedAt and RunStartedAt are when the run was created and started, not
+// when it finished.
 type BranchRunData struct {
 	RunID        int64
 	DisplayTitle string
@@ -28,6 +37,7 @@ type BranchRunData struct {
 	Conclusion   string
 	CreatedAt    time.Time
 	RunStartedAt time.Time
+	UpdatedAt    time.Time
 	Jobs         []CheckRunInfo
 }
 
@@ -130,6 +140,9 @@ func convertBranchRun(run *github.WorkflowRun) BranchRunData {
 		Status:     strings.ToLower(run.GetStatus()),
 		Conclusion: strings.ToLower(run.GetConclusion()),
 	}
+	if run.Name != nil {
+		data.WorkflowName = *run.Name
+	}
 	if run.DisplayTitle != nil && *run.DisplayTitle != "" {
 		data.DisplayTitle = *run.DisplayTitle
 	} else if run.Name != nil {
@@ -140,6 +153,9 @@ func convertBranchRun(run *github.WorkflowRun) BranchRunData {
 	}
 	if run.RunStartedAt != nil {
 		data.RunStartedAt = run.RunStartedAt.Time
+	}
+	if run.UpdatedAt != nil {
+		data.UpdatedAt = run.UpdatedAt.Time
 	}
 	return data
 }
