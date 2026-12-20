@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/shurcooL/githubv4"
@@ -128,7 +130,7 @@ type stepsServer struct {
 	maxInFlight int
 	rateLimits  []int
 	canned      map[string]string // node ID -> JSON of a steps connection
-	respondWith func(w http.ResponseWriter)
+	respondWith func(w http.ResponseWriter, r *http.Request)
 	queries     []string
 	variables   []map[string]string
 }
@@ -152,7 +154,7 @@ func (s *stepsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if s.respondWith != nil {
-		s.respondWith(w)
+		s.respondWith(w, r)
 		return
 	}
 
@@ -372,7 +374,7 @@ func TestFetchCheckRunSteps(t *testing.T) {
 	})
 
 	t.Run("a failed request is an error that does not carry the whole body", func(t *testing.T) {
-		failing := &stepsServer{respondWith: func(w http.ResponseWriter) {
+		failing := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte("<html><body><h1>502 Bad Gateway</h1>" + strings.Repeat("x", 500)))
 		}}
@@ -387,7 +389,7 @@ func TestFetchCheckRunSteps(t *testing.T) {
 	})
 
 	t.Run("a GraphQL error is an error", func(t *testing.T) {
-		failing := &stepsServer{respondWith: func(w http.ResponseWriter) {
+		failing := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"errors":[{"message":"Something went wrong","type":"RATE_LIMITED"}],"data":null}`))
 		}}
@@ -395,6 +397,51 @@ func TestFetchCheckRunSteps(t *testing.T) {
 		_, _, err := fetchCheckRunSteps(ctx, client, url, []string{"CR_a"})
 		if err == nil || !strings.Contains(err.Error(), "Something went wrong") || !strings.Contains(err.Error(), "RATE_LIMITED") {
 			t.Errorf("error = %v, want the message and its type", err)
+		}
+	})
+
+	t.Run("a response with no rate limit reports the unknown one, not zero", func(t *testing.T) {
+		// A host with rate limiting disabled sends none; a 0 here would
+		// look like an exhausted quota and put the view into backoff.
+		bare := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"data":{"c0":null}}`))
+		}}
+		url, client := bare.start(t)
+		if _, rate, err := fetchCheckRunSteps(ctx, client, url, []string{"CR_a"}); err != nil || rate != UnknownRateLimit {
+			t.Errorf("rate limit = %d, err = %v; want %d (unknown) and no error", rate, err, UnknownRateLimit)
+		}
+	})
+
+	t.Run("the rate limit comes from the requests that succeeded", func(t *testing.T) {
+		var calls atomic.Int32
+		flaky := &stepsServer{respondWith: func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			// Every check run asked about is answered, with none found.
+			var req struct {
+				Variables map[string]string `json:"variables"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			data := map[string]any{"rateLimit": map[string]int{"limit": 5000, "remaining": 4800}}
+			for i := 0; i < len(req.Variables); i++ {
+				data[fmt.Sprintf("c%d", i)] = nil
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		}}
+		url, client := flaky.start(t)
+		var ids []string
+		for i := 0; i < 120; i++ {
+			ids = append(ids, fmt.Sprintf("CR_%03d", i))
+		}
+		_, rate, err := fetchCheckRunSteps(ctx, client, url, ids)
+		if err == nil {
+			t.Error("fetchCheckRunSteps() gave no error though a request failed")
+		}
+		if rate != 4800 {
+			t.Errorf("rate limit = %d, want 4800 from the requests that succeeded", rate)
 		}
 	})
 
@@ -408,7 +455,7 @@ func TestFetchCheckRunSteps(t *testing.T) {
 	})
 
 	t.Run("a response that is not JSON is an error", func(t *testing.T) {
-		broken := &stepsServer{respondWith: func(w http.ResponseWriter) {
+		broken := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("<html>not graphql</html>"))
 		}}
 		url, client := broken.start(t)
@@ -419,7 +466,7 @@ func TestFetchCheckRunSteps(t *testing.T) {
 	})
 
 	t.Run("a response that leaves a check run out is an error", func(t *testing.T) {
-		partial := &stepsServer{respondWith: func(w http.ResponseWriter) {
+		partial := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"data":{"rateLimit":{"limit":5000,"remaining":4999},"c0":null}}`))
 		}}
 		url, client := partial.start(t)
@@ -439,12 +486,16 @@ func TestResponseExcerpt(t *testing.T) {
 		{name: "short body is kept, on one line", body: "  <h1>502\nBad\tGateway</h1>  ", want: "<h1>502 Bad Gateway</h1>"},
 		{name: "long body is cut", body: strings.Repeat("y", 300), want: strings.Repeat("y", 200) + "…"},
 		{name: "exactly the limit is kept", body: strings.Repeat("y", 200), want: strings.Repeat("y", 200)},
+		{name: "a cut inside a multi-byte character backs up to its start", body: strings.Repeat("日", 100), want: strings.Repeat("日", 66) + "…"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := responseExcerpt([]byte(tt.body)); got != tt.want {
-				t.Errorf("responseExcerpt() = %d characters, want %d: %q", len(got), len(tt.want), got)
+				t.Errorf("responseExcerpt() = %q, want %q", got, tt.want)
+			}
+			if !utf8.ValidString(tt.want) {
+				t.Errorf("the wanted excerpt %q is not valid UTF-8", tt.want)
 			}
 		})
 	}

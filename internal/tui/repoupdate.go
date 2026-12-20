@@ -176,9 +176,10 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 	m.fetchReceived = true
 
 	now := time.Now()
-	// Steps are fetched apart from this query, so they are carried over
-	// from the checks this update replaces (issue #651).
-	prevSteps := m.stepsByNodeID()
+	// Steps are fetched apart from this query, so what is known about
+	// them is carried over from the checks this update replaces
+	// (issue #651).
+	held := m.stepsHeld()
 	activePRs := make(map[int]PRViewData)
 
 	for prNum, prData := range msg.PRData {
@@ -210,8 +211,8 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 			continue
 		}
 		for i := range visible {
-			if prev, ok := prevSteps[visible[i].CheckRunNodeID]; ok {
-				visible[i].Steps, visible[i].StepsOmitted = prev.Steps, prev.Omitted
+			if prev, ok := held[visible[i].CheckRunNodeID]; ok {
+				visible[i].Steps, visible[i].StepsOmitted, visible[i].StepsFetched = prev.Steps, prev.StepsOmitted, prev.StepsFetched
 			}
 		}
 		view := PRViewData{
@@ -240,18 +241,19 @@ func (m *RepoModel) handleRepoChecksUpdate(msg RepoChecksUpdateMsg) (tea.Model, 
 	return m, m.fetchStepsCmd()
 }
 
-// stepsByNodeID returns the steps held by the visible PR checks, keyed by
-// the check run's node ID.
-func (m RepoModel) stepsByNodeID() map[string]ghclient.CheckRunSteps {
-	steps := make(map[string]ghclient.CheckRunSteps)
+// stepsHeld returns the visible PR checks the steps lookup has answered,
+// keyed by the check run's node ID, so what it found can outlive the checks
+// update that next replaces them.
+func (m RepoModel) stepsHeld() map[string]ghclient.CheckRunInfo {
+	held := make(map[string]ghclient.CheckRunInfo)
 	for _, pr := range m.prs {
 		for _, cr := range pr.CheckRuns {
-			if cr.CheckRunNodeID != "" && (len(cr.Steps) > 0 || cr.StepsOmitted > 0) {
-				steps[cr.CheckRunNodeID] = ghclient.CheckRunSteps{Steps: cr.Steps, Omitted: cr.StepsOmitted}
+			if cr.CheckRunNodeID != "" && cr.StepsFetched {
+				held[cr.CheckRunNodeID] = cr
 			}
 		}
 	}
-	return steps
+	return held
 }
 
 // fetchStepsCmd returns a lookup of the steps the view is missing, or nil
@@ -269,8 +271,10 @@ func (m RepoModel) fetchStepsCmd() tea.Cmd {
 
 // stepsTargets lists the node IDs of the PR checks whose steps to look up:
 // those still queued or running, whose steps change as the job advances,
-// and completed ones whose steps have not arrived yet. A completed check
-// keeps the steps it has. Checks without a node ID (commit statuses, and
+// and completed ones the lookup has not answered for yet. A completed
+// check is asked about once, whether it turned out to have steps or not:
+// a third-party app's check run has none, and asking again on every poll
+// could not change that. Checks without a node ID (commit statuses, and
 // PR mode's checks) are skipped, as are extras under a PR, which come from
 // the REST jobs path with their steps already.
 func (m RepoModel) stepsTargets() []string {
@@ -280,7 +284,7 @@ func (m RepoModel) stepsTargets() []string {
 			if cr.CheckRunNodeID == "" {
 				continue
 			}
-			if cr.Status == "completed" && len(cr.Steps) > 0 {
+			if cr.Status == "completed" && cr.StepsFetched {
 				continue
 			}
 			targets = append(targets, cr.CheckRunNodeID)
@@ -290,28 +294,26 @@ func (m RepoModel) stepsTargets() []string {
 }
 
 // handleRepoStepsUpdate stores the steps found for the visible PR checks,
-// matched by node ID. Checks the lookup did not cover (no longer visible,
-// or replaced since) keep what they have.
+// matched by node ID, and marks each check it has an answer for. Checks the
+// lookup did not cover (no longer visible, or replaced since) keep what
+// they have.
 //
-// A failed lookup is non-fatal: the steps already on screen stay, the error
-// is surfaced via m.fetchErrSteps for the footer, and the next poll's
-// lookup runs as usual.
+// Lookups can overlap: one started by pressing s and one that followed a
+// checks update. Should an older response land after a newer one, it
+// overwrites the newer steps for a moment; the next poll's lookup corrects
+// that, so nothing tracks which lookup a response belongs to.
+//
+// A failed lookup is non-fatal. It is made of several requests, so what
+// the ones that succeeded found is still applied, and only the checks
+// whose request failed are left for the next poll's lookup. The error is
+// surfaced via m.fetchErrSteps for the footer.
 func (m *RepoModel) handleRepoStepsUpdate(msg RepoStepsUpdateMsg) (tea.Model, tea.Cmd) {
-	if msg.Err != nil {
-		m.fetchErrSteps = msg.Err
-		m.fetchErrStepsAt = time.Now()
-		debug.Log("repo steps fetch error", "err", msg.Err)
-		return m, nil
-	}
-
 	// The minimum across sources, as in the other two handlers. A steps
 	// lookup only ever follows a successful checks update, so the zero
 	// default before the first response has been replaced by now.
 	if msg.RateLimitRemaining < m.rateLimitRemaining {
 		m.rateLimitRemaining = msg.RateLimitRemaining
 	}
-	m.fetchErrSteps = nil
-	m.fetchErrStepsAt = time.Time{}
 
 	for prNum, pr := range m.prs {
 		for i, cr := range pr.CheckRuns {
@@ -319,11 +321,20 @@ func (m *RepoModel) handleRepoStepsUpdate(msg RepoStepsUpdateMsg) (tea.Model, te
 			if !ok {
 				continue
 			}
-			cr.Steps, cr.StepsOmitted = found.Steps, found.Omitted
+			cr.Steps, cr.StepsOmitted, cr.StepsFetched = found.Steps, found.Omitted, true
 			pr.CheckRuns[i] = cr
 		}
 		m.prs[prNum] = pr
 	}
+
+	if msg.Err != nil {
+		m.fetchErrSteps = msg.Err
+		m.fetchErrStepsAt = time.Now()
+		debug.Log("repo steps fetch error", "err", msg.Err, "check_runs_found", len(msg.Steps))
+		return m, nil
+	}
+	m.fetchErrSteps = nil
+	m.fetchErrStepsAt = time.Time{}
 
 	debug.Log("repo steps update", "check_runs", len(msg.Steps),
 		"rate_limit_remaining", msg.RateLimitRemaining)

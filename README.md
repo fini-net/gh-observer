@@ -390,8 +390,8 @@ steps shows the step in progress and the steps after it, leaving out its
 earliest finished steps and noting how many. Checks that have no steps
 (third-party apps, commit statuses) look the same either way. Steps are
 hidden by default; with them showing, each refresh of the PR checks is
-followed by one extra API request for every fifty checks whose steps are
-still changing.
+followed by one extra API request for every fifty checks whose steps
+still need looking up: those running, and finished ones the first time.
 
 ### Scroll through long output
 

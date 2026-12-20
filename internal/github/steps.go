@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fini-net/gh-observer/v4/internal/debug"
 )
@@ -64,7 +65,8 @@ const (
 // toggle (issue #651). It returns what was found for each ID asked about
 // — a check run with no steps (a third-party app's) maps to an empty entry
 // — the lowest rate-limit remaining seen, and an error if any request
-// failed, along with whatever the other requests found.
+// failed, along with whatever the other requests found; the rate limit is
+// then the lowest seen by the requests that succeeded.
 //
 // This is a hand-built request rather than a githubv4 query struct because
 // the number of check runs varies and each needs its own aliased `node`
@@ -210,7 +212,12 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 		return stepsChunkResult{err: fmt.Errorf("steps query: %w", errors.Join(messages...))}
 	}
 
-	result := stepsChunkResult{found: make(map[string]CheckRunSteps, len(ids))}
+	// A response with no rate limit (a host with rate limiting disabled)
+	// must not read as 0 remaining: that would look like an exhausted quota.
+	result := stepsChunkResult{
+		found:              make(map[string]CheckRunSteps, len(ids)),
+		rateLimitRemaining: UnknownRateLimit,
+	}
 	if limit, ok := response.Data["rateLimit"]; ok {
 		var rateLimit struct {
 			Limit     int `json:"limit"`
@@ -266,15 +273,21 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 // maxStepsResponseBytes bounds how much of a steps response is read.
 const maxStepsResponseBytes = 4 << 20
 
+// maxExcerptBytes bounds a response excerpt, in bytes.
+const maxExcerptBytes = 200
+
 // responseExcerpt returns a short, single-line piece of a response body for
-// an error message.
+// an error message, cut at a character boundary.
 func responseExcerpt(body []byte) string {
-	const max = 200
 	s := strings.Join(strings.Fields(string(body)), " ")
-	if len(s) > max {
-		return s[:max] + "…"
+	if len(s) <= maxExcerptBytes {
+		return s
 	}
-	return s
+	cut := maxExcerptBytes
+	for !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // uniqueNonEmpty returns the non-empty strings of list, in order, each once.

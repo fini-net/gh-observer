@@ -462,16 +462,23 @@ func TestRepoUpdateStepsToggle(t *testing.T) {
 		}
 	})
 
-	t.Run("nothing to fetch when no check has a node ID or steps are all in", func(t *testing.T) {
+	t.Run("nothing to fetch when no check can be looked up or all have been answered", func(t *testing.T) {
 		m := withRunningCheck()
 		m.prs[1] = PRViewData{Title: "One", CheckRuns: []ghclient.CheckRunInfo{{Name: "status", Status: "in_progress"}}}
 		if _, cmd := m.Update(keyS); cmd != nil {
 			t.Errorf("Update returned a command with nothing to look up, want none")
 		}
 		m = withRunningCheck()
-		m.prs[1].CheckRuns[0].Status = "completed"
-		m.prs[1].CheckRuns[0].Steps = makeSteps("s", "completed")
-		m.prs[1].CheckRuns[0].CheckRunNodeID = "CR_1"
+		done := &m.prs[1].CheckRuns[0]
+		done.Status = "completed"
+		done.CheckRunNodeID = "CR_1"
+		// Answered by the lookup: it has steps, or none to have.
+		for _, steps := range [][]ghclient.StepInfo{makeSteps("s", "completed"), {}} {
+			done.Steps, done.StepsFetched = steps, true
+			if _, cmd := m.Update(keyS); cmd != nil {
+				t.Errorf("Update returned a command though the finished check has %d steps and was already looked up, want none", len(steps))
+			}
+		}
 		if _, cmd := m.Update(keyS); cmd != nil {
 			t.Errorf("Update returned a command though every check has its steps, want none")
 		}
@@ -484,7 +491,9 @@ func TestRepoStepsTargets(t *testing.T) {
 	m.prs = map[int]PRViewData{
 		1: {Title: "One", CycleStartTime: now, CheckRuns: []ghclient.CheckRunInfo{
 			{Name: "running", Status: "in_progress", CheckRunNodeID: "CR_running", Steps: makeSteps("s", "in_progress")},
-			{Name: "finished, steps loaded", Status: "completed", Conclusion: "success", CheckRunNodeID: "CR_loaded", Steps: makeSteps("s", "completed")},
+			{Name: "finished, looked up, with steps", Status: "completed", Conclusion: "success", CheckRunNodeID: "CR_loaded", Steps: makeSteps("s", "completed"), StepsFetched: true},
+			{Name: "finished, looked up, no steps to have", Status: "completed", Conclusion: "success", CheckRunNodeID: "CR_no_steps", StepsFetched: true},
+			{Name: "finished, has steps but not from a lookup", Status: "completed", Conclusion: "success", CheckRunNodeID: "CR_unmarked", Steps: makeSteps("s", "completed")},
 			{Name: "finished, no steps yet", Status: "completed", Conclusion: "success", CheckRunNodeID: "CR_unloaded"},
 			{Name: "commit status", Status: "queued"},
 		}, ExtraCheckRuns: []ghclient.CheckRunInfo{
@@ -492,7 +501,9 @@ func TestRepoStepsTargets(t *testing.T) {
 		}},
 	}
 
-	want := []string{"CR_running", "CR_unloaded"}
+	// Running checks are asked about every time; finished ones once,
+	// whatever the answer was; the last one here has not been answered.
+	want := []string{"CR_running", "CR_unmarked", "CR_unloaded"}
 	if got := m.stepsTargets(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("stepsTargets() = %v, want %v", got, want)
 	}
@@ -502,7 +513,10 @@ func TestRepoChecksUpdateCarriesStepsAndFetchesMissingOnes(t *testing.T) {
 	now := time.Now()
 	steps := makeSteps("s", "completed", "in_progress", "pending")
 	check := func() ghclient.CheckRunInfo {
-		return ghclient.CheckRunInfo{Name: "build", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_1", StartedAt: ptrTime(now)}
+		return ghclient.CheckRunInfo{
+			Name: "build", WorkflowName: "CI", Status: "completed", Conclusion: "success",
+			CheckRunNodeID: "CR_1", StartedAt: ptrTime(now.Add(-time.Minute)), CompletedAt: ptrTime(now),
+		}
 	}
 	update := RepoChecksUpdateMsg{
 		PRData: map[int]ghclient.PRCheckData{1: {Number: 1, Title: "One", CheckRuns: []ghclient.CheckRunInfo{check()}}},
@@ -510,14 +524,22 @@ func TestRepoChecksUpdateCarriesStepsAndFetchesMissingOnes(t *testing.T) {
 
 	t.Run("steps already fetched survive the next checks update", func(t *testing.T) {
 		m := makeRepoModelForRender()
+		m.showSteps = true
 		loaded := check()
-		loaded.Steps, loaded.StepsOmitted = steps, 3
+		loaded.Steps, loaded.StepsOmitted, loaded.StepsFetched = steps, 3, true
 		m.prs = map[int]PRViewData{1: {Title: "One", CheckRuns: []ghclient.CheckRunInfo{loaded}}}
 
 		newModel, _ := m.Update(update)
-		got := repoModelFrom(t, newModel).prs[1].CheckRuns[0]
-		if len(got.Steps) != len(steps) || got.StepsOmitted != 3 {
-			t.Errorf("steps after checks update = %d, omitted %d; want %d and 3 carried over", len(got.Steps), got.StepsOmitted, len(steps))
+		rm := repoModelFrom(t, newModel)
+		got := rm.prs[1].CheckRuns[0]
+		if len(got.Steps) != len(steps) || got.StepsOmitted != 3 || !got.StepsFetched {
+			t.Errorf("after checks update: %d steps, omitted %d, fetched %v; want %d steps, 3 omitted, and fetched, carried over",
+				len(got.Steps), got.StepsOmitted, got.StepsFetched, len(steps))
+		}
+		if _, cmd := rm.Update(RepoChecksUpdateMsg{PRData: map[int]ghclient.PRCheckData{
+			1: {Number: 1, Title: "One", CheckRuns: []ghclient.CheckRunInfo{check()}},
+		}}); cmd != nil {
+			t.Error("a finished check already answered was looked up again after the next checks update")
 		}
 	})
 
@@ -569,6 +591,31 @@ func TestRepoStepsUpdate(t *testing.T) {
 	if rm.fetchErrSteps != nil {
 		t.Errorf("a successful lookup should clear the steps error, got %v", rm.fetchErrSteps)
 	}
+
+	t.Run("what a partly failed lookup found is applied", func(t *testing.T) {
+		m := makeRepoModelForRender()
+		m.fetchReceived = true
+		m.rateLimitRemaining = 4000
+		m.prs = map[int]PRViewData{1: {Title: "One", CycleStartTime: now, CheckRuns: []ghclient.CheckRunInfo{
+			{Name: "build", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_1", StartedAt: ptrTime(now)},
+			{Name: "lint", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_2", StartedAt: ptrTime(now)},
+		}}}
+		newModel, _ := m.Update(RepoStepsUpdateMsg{
+			Steps: map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps}},
+			Err:   errors.New("failed to fetch steps for 1 of 4 requests"),
+		})
+		rm := repoModelFrom(t, newModel)
+		build, lint := rm.prs[1].CheckRuns[0], rm.prs[1].CheckRuns[1]
+		if len(build.Steps) != len(steps) || !build.StepsFetched {
+			t.Errorf("the check whose request succeeded has %d steps, fetched %v; want %d steps, fetched", len(build.Steps), build.StepsFetched, len(steps))
+		}
+		if len(lint.Steps) != 0 || lint.StepsFetched {
+			t.Errorf("the check whose request failed has %d steps, fetched %v; want none, not fetched, so the next poll asks again", len(lint.Steps), lint.StepsFetched)
+		}
+		if rm.fetchErrSteps == nil {
+			t.Error("the failure of the other request should still be reported")
+		}
+	})
 
 	t.Run("a failed lookup keeps the steps on screen and reports the error", func(t *testing.T) {
 		newModel, _ := rm.Update(RepoStepsUpdateMsg{Err: errors.New("502 Bad Gateway")})

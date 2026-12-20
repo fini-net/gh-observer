@@ -194,7 +194,7 @@ func fetchRepoCheckRunsGraphQL(ctx context.Context, client graphqlQuerier, owner
 	return result, rateLimitRemaining, nil
 }
 
-// fetchRepoCheckRunsGraphQL converts GraphQL context nodes to CheckRunInfo.
+// repoContextNodesToCheckRuns converts GraphQL context nodes to CheckRunInfo.
 // It is a trimmed copy of contextNodesToCheckRuns from graphql.go that always
 // produces an empty Annotations slice (the repo query does not fetch them),
 // and records each check run's node ID for the steps lookup (issue #651).

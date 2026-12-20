@@ -77,6 +77,13 @@ type CheckRunInfo struct {
 	// the last maxStepsFetched of them; REST reports every step, so it is
 	// always zero on that path.
 	StepsOmitted int
+	// StepsFetched reports that the GraphQL steps lookup has answered for
+	// this check run. It lets repo mode tell a check that has been looked
+	// up and has no steps (a third-party app's) from one not looked up
+	// yet, so the former isn't asked for on every poll. Steps being empty
+	// can't say that on its own: a queued Actions job has none until it
+	// starts. Always false on the REST path, which needs no lookup.
+	StepsFetched bool
 }
 
 // contextNode represents a union type in the StatusCheckRollup
