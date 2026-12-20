@@ -205,51 +205,110 @@ func TestRepoRunsUpdateFadeOut(t *testing.T) {
 
 	tests := []struct {
 		name        string
+		prs         map[int]PRViewData
 		runs        []ghclient.BranchRunData
 		wantVisible int
+		wantExtras  []string
 	}{
 		{
 			name: "in_progress run stays visible",
 			runs: []ghclient.BranchRunData{
-				{RunID: 1, Status: "in_progress", Event: "push", HeadBranch: "main"},
+				{RunID: 1, Status: "in_progress", Event: "push", HeadBranch: "main", HeadSHA: "commit-a"},
 			},
 			wantVisible: 1,
 		},
 		{
 			name: "queued run stays visible",
 			runs: []ghclient.BranchRunData{
-				{RunID: 2, Status: "queued", Event: "push", HeadBranch: "main"},
+				{RunID: 2, Status: "queued", Event: "push", HeadBranch: "main", HeadSHA: "commit-a"},
 			},
 			wantVisible: 1,
 		},
 		{
 			name: "recently completed success stays visible",
 			runs: []ghclient.BranchRunData{
-				{RunID: 3, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", RunStartedAt: recentStart},
+				{RunID: 3, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: recentStart},
 			},
 			wantVisible: 1,
 		},
 		{
 			name: "recently completed failure stays visible",
 			runs: []ghclient.BranchRunData{
-				{RunID: 4, Status: "completed", Conclusion: "failure", Event: "push", HeadBranch: "main", RunStartedAt: recentStart},
+				{RunID: 4, Status: "completed", Conclusion: "failure", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: recentStart},
 			},
 			wantVisible: 1,
 		},
 		{
 			name: "faded completed run removed",
 			runs: []ghclient.BranchRunData{
-				{RunID: 5, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", RunStartedAt: fadedStart},
+				{RunID: 5, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: fadedStart},
 			},
 			wantVisible: 0,
 		},
 		{
-			name: "mixed - active and faded",
+			name: "active run stays while a run on another commit fades",
 			runs: []ghclient.BranchRunData{
-				{RunID: 6, Status: "in_progress", Event: "push", HeadBranch: "main"},
-				{RunID: 7, Status: "completed", Conclusion: "success", Event: "schedule", HeadBranch: "main", RunStartedAt: fadedStart},
+				{RunID: 6, Status: "in_progress", Event: "push", HeadBranch: "main", HeadSHA: "commit-a"},
+				{RunID: 7, Status: "completed", Conclusion: "success", Event: "schedule", HeadBranch: "main", HeadSHA: "commit-b", RunStartedAt: fadedStart},
 			},
 			wantVisible: 1,
+		},
+		{
+			// Before #621 the finished run would fade on its own here.
+			name: "same commit: finished run stays while a later run is still going",
+			runs: []ghclient.BranchRunData{
+				{RunID: 8, Status: "in_progress", Event: "push", HeadBranch: "main", HeadSHA: "commit-a"},
+				{RunID: 9, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: fadedStart, UpdatedAt: now.Add(-40 * time.Minute)},
+			},
+			wantVisible: 2,
+		},
+		{
+			// The first run finished long ago; the commit's window only
+			// starts when the last of its runs completes.
+			name: "same commit fades from its last completion",
+			runs: []ghclient.BranchRunData{
+				{RunID: 10, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-50 * time.Minute), UpdatedAt: now.Add(-40 * time.Minute)},
+				{RunID: 11, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-7 * time.Minute), UpdatedAt: now.Add(-5 * time.Minute)},
+			},
+			wantVisible: 2,
+		},
+		{
+			name: "same commit gone once its last run is past the window",
+			runs: []ghclient.BranchRunData{
+				{RunID: 12, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-20 * time.Minute), UpdatedAt: now.Add(-16 * time.Minute)},
+				{RunID: 13, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-19 * time.Minute), UpdatedAt: now.Add(-18 * time.Minute)},
+			},
+			wantVisible: 0,
+		},
+		{
+			name: "a failure anywhere on the commit earns the failure window",
+			runs: []ghclient.BranchRunData{
+				{RunID: 14, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-21 * time.Minute), UpdatedAt: now.Add(-20 * time.Minute)},
+				{RunID: 15, Status: "completed", Conclusion: "failure", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-21 * time.Minute), UpdatedAt: now.Add(-20 * time.Minute)},
+			},
+			wantVisible: 2,
+		},
+		{
+			name: "commit fading does not touch the next commit's window",
+			runs: []ghclient.BranchRunData{
+				{RunID: 16, Status: "completed", Conclusion: "failure", Event: "push", HeadBranch: "main", HeadSHA: "commit-a", RunStartedAt: now.Add(-21 * time.Minute), UpdatedAt: now.Add(-20 * time.Minute)},
+				{RunID: 17, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main", HeadSHA: "commit-b", RunStartedAt: now.Add(-21 * time.Minute), UpdatedAt: now.Add(-20 * time.Minute)},
+			},
+			wantVisible: 1,
+		},
+		{
+			// A run on a tracked PR's commit is not a commit group: its
+			// leftover jobs hang under the PR and it still fades on its own.
+			name: "run on a tracked PR's commit keeps per-run fade",
+			prs: map[int]PRViewData{
+				7: {Title: "Mine", HeadSHA: "pr-head", CheckRuns: []ghclient.CheckRunInfo{{Name: "build", WorkflowName: "CI"}}},
+			},
+			runs: []ghclient.BranchRunData{
+				{RunID: 18, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "pr-branch", HeadSHA: "pr-head", RunStartedAt: fadedStart, Jobs: []ghclient.CheckRunInfo{{Name: "old-extra", WorkflowName: "Copilot"}}},
+				{RunID: 19, Status: "in_progress", Event: "push", HeadBranch: "pr-branch", HeadSHA: "pr-head", RunStartedAt: recentStart, Jobs: []ghclient.CheckRunInfo{{Name: "new-extra", WorkflowName: "Copilot"}}},
+			},
+			wantVisible: 0,
+			wantExtras:  []string{"Copilot / new-extra"},
 		},
 		{
 			name:        "empty list",
@@ -261,7 +320,7 @@ func TestRepoRunsUpdateFadeOut(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := RepoModel{
-				prs:         make(map[int]PRViewData),
+				prs:         tt.prs,
 				fadeSuccess: fadeSuccess,
 				fadeFailure: fadeFailure,
 			}
@@ -276,6 +335,15 @@ func TestRepoRunsUpdateFadeOut(t *testing.T) {
 
 			if len(rm.standaloneRuns) != tt.wantVisible {
 				t.Errorf("visible branch runs = %d, want %d", len(rm.standaloneRuns), tt.wantVisible)
+			}
+			var extras []string
+			for _, pr := range rm.prs {
+				for _, extra := range pr.ExtraCheckRuns {
+					extras = append(extras, formatBranchJobName(extra))
+				}
+			}
+			if strings.Join(extras, ",") != strings.Join(tt.wantExtras, ",") {
+				t.Errorf("extras attached under PRs = %v, want %v", extras, tt.wantExtras)
 			}
 		})
 	}

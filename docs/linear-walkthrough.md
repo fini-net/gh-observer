@@ -2028,6 +2028,8 @@ Both handlers apply the same fade logic:
 - **Completed** checks are kept if `now - CompletedAt < fadeTimeout`, where `fadeTimeout = fadeSuccess` for success and `fadeFailure` for failures (`FailureConclusion`)
 - Otherwise the check/run drops off the screen
 
+Standalone runs fade per commit, not per run (issue #621, `fadeRunsByCommit`): a single push starts several workflows, and fading their runs one at a time made a commit partially vanish. The runs sharing a head SHA are kept as long as any is active, and once all have completed they stay until one fade window has passed since the **last** of them finished (`UpdatedAt`, the run's completion time), using the failure window if any of them failed. Runs whose commit is a tracked PR's head keep the per-run rule above, since their leftover jobs are attached under the PR rather than shown as a commit group.
+
 Transient fetch errors are **non-fatal**: the last good `m.prs` / `m.standaloneRuns` is preserved, the error is recorded with a timestamp against its own source, and polling continues. The view renders whichever source's error is most recent (prefixed by "PR checks" or "Repo runs").
 
 ### PR/run deduplication (`dedupeAndAttachExtraJobs`, issue #331)
@@ -2058,18 +2060,18 @@ Absent rate limits (enterprise hosts with rate limiting disabled) are normalized
 
 1. A repo header (`owner/repo` + UTC clock) and summary line (`N active PRs • M branch runs • Updated Xs ago` — branch runs only shown when nonzero)
 2. Per-PR groups (`PR #NN: Title`) followed by their checks, merging `CheckRuns` and `ExtraCheckRuns` and reusing `display.go` helpers with a nil `jobAverages` (no HistAvg column in repo mode)
-3. A standalone-runs section: runs grouped by branch (`Branch: name`), each run header showing icon + title + event annotation + duration, followed by its jobs in a two-column layout
+3. A standalone-runs section grouped by branch and then by commit (issue #621): each `Branch: name` header is followed by one row per head commit — the worst status of its jobs, the short SHA, the commit subject, and the time across its runs — with the jobs of every run on that commit indented below in a two-column layout. A run that was not triggered by a push is named by its workflow and keeps its event as an annotation
 4. A two-tier rate-limit indicator (red under `minRateLimitForFetch`, yellow under `rateWarningThreshold`), only rendered after the first response
 5. An optional non-fatal fetch-error status line (`[PR checks fetch error: ... — 12s ago]`, truncated via `truncateFetchError` so embedded HTML from 504s doesn't span many lines)
 6. A scroll hint (when the body overflows) or `Press q to quit`
 
-`SortCheckRuns` is reused for PR checks; standalone runs are sorted by branch name via `sortedBranchNames()` and PR groups by `sortedPRNumbers()`.
+`SortCheckRuns` is reused for PR checks; standalone runs are ordered by `groupStandaloneRuns()` (branches alphabetical, commits newest first, a commit's runs by run ID) and PR groups by `sortedPRNumbers()`.
 
 ### GitHub API layer for repo mode
 
 - `internal/github/repo.go` — `ParseRepoArg`, `GetCurrentRepo` (SSH/HTTPS remote parsing with all-underscore-segment rejection and host capture)
 - `internal/github/repo_graphql.go` — `FetchRepoCheckRunsGraphQL` fetches up to `maxPRsPerQuery` (10) most-recently-updated open PRs with their check rollups in a single query. Uses a trimmed `repoContextNode` that **omits** `annotations(first: 5)` — annotations are the most expensive field and push the query over GitHub's GraphQL cost limit on high-traffic repos. Repo mode never renders annotation boxes, so dropping them is safe and makes the query 10/10 reliable. Each PR gets its own cycle-start anchor (`max(push, creation)`, issue #518) for the queue-latency column, and its head commit OID for the dedup pass
-- `internal/github/repo_runs.go` — `FetchRepoWorkflowRuns` lists standalone runs with `ExcludePullRequests: true`, issuing two REST calls (in_progress, then recently-created within `fadeWindow`) and deduplicating. Uses RFC3339 timestamps (not date-only) so a 30m window queries the last 30 minutes, not the whole calendar day — the date-only form triggered 504s on busy repos. `fetchRepoRunPage` deliberately does **not** follow pagination for the same 504-avoidance reason: the first 100 runs is enough for the persistent view. `EnrichRepoRunsWithJobs` then fetches per-run jobs; job-enrichment failure is non-fatal (runs come back with empty `Jobs` so headers still render)
+- `internal/github/repo_runs.go` — `FetchRepoWorkflowRuns` lists standalone runs with `ExcludePullRequests: true`, issuing two REST calls (in_progress, then recently-created within `fadeWindow`) and deduplicating. Uses RFC3339 timestamps (not date-only) so a 30m window queries the last 30 minutes, not the whole calendar day — the date-only form triggered 504s on busy repos. `fetchRepoRunPage` deliberately does **not** follow pagination for the same 504-avoidance reason: the first 100 runs is enough for the persistent view. `EnrichRepoRunsWithJobs` then fetches per-run jobs; job-enrichment failure is non-fatal (runs come back with empty `Jobs` so headers still render). Each run carries its own name as `WorkflowName` (available before its jobs load) and `UpdatedAt` (its completion time once completed), which feed the commit row and its fade window
 - `PRCheckData` and `BranchRunData` are the result types; `WorkflowJobInfo` and `CheckRunInfo` from PR/Run modes are reused where possible
 
 ### Configuration additions

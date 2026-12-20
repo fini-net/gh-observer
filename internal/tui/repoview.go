@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -193,73 +194,379 @@ func (m RepoModel) renderRepoCheckRun(check ghclient.CheckRunInfo, cycleStartTim
 	return "  " + queueCol + " " + styledIcon + " " + styledName + "  " + styledDuration + "  " + styledAvg + "\n"
 }
 
-// renderStandaloneRunsSection renders standalone (non-PR) workflow runs grouped by branch.
+// renderStandaloneRunsSection renders standalone (non-PR) workflow runs as
+// branch → commit → jobs (issue #621): a "Branch: name" header, then one row
+// per head commit, then every job from every run on that commit.
 func (m RepoModel) renderStandaloneRunsSection(b *strings.Builder) {
-	branchGroups := m.groupBranchRunsByBranch()
-	for _, branch := range sortedBranchNames(branchGroups) {
-		m.renderBranchGroup(b, branch, branchGroups[branch])
+	for _, branch := range m.groupStandaloneRuns() {
+		m.renderBranchGroup(b, branch)
 	}
 }
 
-// renderBranchGroup renders a "Branch: name" header followed by its runs and their jobs.
-func (m RepoModel) renderBranchGroup(b *strings.Builder, branch string, runs []ghclient.BranchRunData) {
-	b.WriteString(m.styles.Header.Render(fmt.Sprintf("Branch: %s", branch)))
+// renderBranchGroup renders a "Branch: name" header followed by its commits
+// (newest first), each with the jobs of all its runs.
+func (m RepoModel) renderBranchGroup(b *strings.Builder, branch branchGroup) {
+	b.WriteString(m.styles.Header.Render(fmt.Sprintf("Branch: %s", branch.Name)))
 	b.WriteString("\n")
 
-	for _, run := range runs {
-		m.renderBranchRunHeader(b, run)
+	for _, commit := range branch.Commits {
+		m.renderCommitHeader(b, commit)
 
-		if len(run.Jobs) > 0 {
-			widths := calculateBranchRunColumnWidths(run.Jobs)
-			for _, job := range run.Jobs {
-				line := m.renderBranchRunJob(job, widths)
-				b.WriteString(line)
-			}
-		} else if run.Status != "completed" {
-			b.WriteString("    ")
-			b.WriteString(m.styles.Queued.Render("Waiting for jobs...\n"))
+		rows := commit.jobRows()
+		widths := calculateBranchRunColumnWidths(rows)
+		for _, row := range rows {
+			b.WriteString(m.renderBranchRunJob(row, widths))
 		}
 	}
 
 	b.WriteString("\n")
 }
 
-// renderBranchRunHeader renders the run-level row (icon + title + event + duration).
-func (m RepoModel) renderBranchRunHeader(b *strings.Builder, run ghclient.BranchRunData) {
-	icon := GetCheckIcon(run.Status, run.Conclusion)
-	style := styleForCheck(run.Status, run.Conclusion, m.styles)
+// renderCommitHeader renders the commit row: icon, short SHA, title and the
+// time across the commit's runs, indented two spaces under the branch header.
+func (m RepoModel) renderCommitHeader(b *strings.Builder, commit commitGroup) {
+	status, conclusion := aggregateStatus(commit.Runs)
+	icon := GetCheckIcon(status, conclusion)
+	style := styleForCheck(status, conclusion, m.styles)
 
-	eventAnnotation := ""
-	if run.Event != "" && run.Event != "push" {
-		eventAnnotation = fmt.Sprintf(" (%s)", run.Event)
+	sha := commit.SHA
+	switch {
+	case len(sha) > shortSHALength:
+		sha = sha[:shortSHALength]
+	case sha == "":
+		sha = "(no commit)"
 	}
 
-	durationText := formatBranchRunDuration(run)
-	// Stripped here at render time, not at ingestion like prTitle/RunInfo.DisplayTitle
-	// (update.go, runupdate.go): BranchRunData isn't cached on a model field with a
-	// single arrival point, it's read fresh from ghclient each render.
-	title := stripVariationSelectors(run.DisplayTitle)
-	if run.WorkflowName != "" && title == "" {
-		title = run.WorkflowName
+	// Stripped at render time, not at ingestion, for the same reason as PR
+	// titles: the run data is read fresh from ghclient each render.
+	text := sha
+	if title := commit.title(); title != "" {
+		text += " " + runewidth.Truncate(stripVariationSelectors(title), maxCommitTitleWidth, "…")
 	}
 
-	styledIcon := style.Render(icon)
-	styledTitle := style.Render(fmt.Sprintf("%s%s", title, eventAnnotation))
-	styledDuration := style.Render(durationText)
-
-	fmt.Fprintf(b, "  %s %s  %s\n", styledIcon, styledTitle, styledDuration)
+	fmt.Fprintf(b, "  %s %s  %s\n", style.Render(icon), style.Render(text),
+		style.Render(formatCommitDuration(commit.Runs)))
 }
 
-// renderBranchRunJob renders a single job row under a branch run header.
-func (m RepoModel) renderBranchRunJob(job ghclient.CheckRunInfo, widths branchRunColumnWidths) string {
+// branchGroup is one "Branch:" section of the standalone runs.
+type branchGroup struct {
+	Name    string
+	Commits []commitGroup
+}
+
+// commitGroup is every standalone run that shares one head commit, plus the
+// ordering key. earliest is the earliest CreatedAt among the runs (zero when
+// none reports one), so commits sort newest first.
+type commitGroup struct {
+	SHA      string
+	Runs     []ghclient.BranchRunData
+	earliest time.Time
+}
+
+// shortSHALength is how many characters of a head SHA the commit row shows.
+const shortSHALength = 7
+
+// maxCommitTitleWidth caps the commit row's title, in terminal cells, so a
+// long subject can't push the duration off the right edge of the screen.
+const maxCommitTitleWidth = 60
+
+// groupStandaloneRuns groups the standalone runs by branch, then by head
+// commit (issue #621). Branches are alphabetical, commits newest first (by
+// the earliest CreatedAt among their runs, then by SHA so the order is
+// stable), and a commit's runs by run ID, i.e. the order GitHub created
+// them. A missing branch label groups under "(unknown)"; a missing SHA
+// groups all such runs into one commit.
+func (m RepoModel) groupStandaloneRuns() []branchGroup {
+	branches := make(map[string]map[string]*commitGroup)
+	var names []string
+	for _, run := range m.standaloneRuns {
+		name := run.HeadBranch
+		if name == "" {
+			name = "(unknown)"
+		}
+		commits, ok := branches[name]
+		if !ok {
+			commits = make(map[string]*commitGroup)
+			branches[name] = commits
+			names = append(names, name)
+		}
+		commit, ok := commits[run.HeadSHA]
+		if !ok {
+			commit = &commitGroup{SHA: run.HeadSHA}
+			commits[run.HeadSHA] = commit
+		}
+		commit.Runs = append(commit.Runs, run)
+		if !run.CreatedAt.IsZero() && (commit.earliest.IsZero() || run.CreatedAt.Before(commit.earliest)) {
+			commit.earliest = run.CreatedAt
+		}
+	}
+	sort.Strings(names)
+
+	groups := make([]branchGroup, 0, len(names))
+	for _, name := range names {
+		group := branchGroup{Name: name}
+		for _, commit := range branches[name] {
+			sort.SliceStable(commit.Runs, func(i, j int) bool {
+				return commit.Runs[i].RunID < commit.Runs[j].RunID
+			})
+			group.Commits = append(group.Commits, *commit)
+		}
+		sort.SliceStable(group.Commits, func(i, j int) bool {
+			return group.Commits[i].newerThan(group.Commits[j])
+		})
+		groups = append(groups, group)
+	}
+	return groups
+}
+
+// newerThan reports whether commit c should be listed before commit o: the
+// one with the more recent earliest run creation first, then the lower SHA,
+// with commits that have no creation time (only fixtures) sorting last.
+func (c commitGroup) newerThan(o commitGroup) bool {
+	switch {
+	case c.earliest.IsZero() && o.earliest.IsZero():
+		return c.SHA < o.SHA
+	case c.earliest.IsZero():
+		return false
+	case o.earliest.IsZero():
+		return true
+	case !c.earliest.Equal(o.earliest):
+		return c.earliest.After(o.earliest)
+	default:
+		return c.SHA < o.SHA
+	}
+}
+
+// titledFromPush reports whether the commit is named after one of its push
+// runs, whose DisplayTitle is the commit's subject line.
+func (c commitGroup) titledFromPush() bool {
+	for _, run := range c.Runs {
+		if run.Event == "push" && firstLine(run.DisplayTitle) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// title returns the commit row's title: the commit subject when a push run
+// supplies one, otherwise the workflow names of its runs with their events
+// (e.g. "govulncheck (schedule)") — DisplayTitle is the commit message only
+// for push events; for scheduled, dispatched and issue-triggered runs it is
+// the workflow's name, a branch, or an issue's title. Names and events are
+// each listed once, in the order their runs appear.
+func (c commitGroup) title() string {
+	if c.titledFromPush() {
+		for _, run := range c.Runs {
+			if run.Event == "push" {
+				if subject := firstLine(run.DisplayTitle); subject != "" {
+					return subject
+				}
+			}
+		}
+	}
+
+	var names, events []string
+	for _, run := range c.Runs {
+		name := run.WorkflowName
+		if name == "" {
+			name = run.DisplayTitle
+		}
+		if name = firstLine(name); name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+		// A push is never annotated, whichever row it ends up naming.
+		if event := run.Event; event != "" && event != "push" && !slices.Contains(events, event) {
+			events = append(events, event)
+		}
+	}
+	title := strings.Join(names, ", ")
+	if len(events) > 0 {
+		title += fmt.Sprintf(" (%s)", strings.Join(events, ", "))
+	}
+	return title
+}
+
+// jobRows lists the rows under the commit in display order. A commit named
+// after a push loses its runs' event annotations, so runs on the same commit
+// triggered another way (a nightly schedule on main's head, a workflow run
+// when an issue is opened) carry their event on each of their rows instead,
+// e.g. "govulncheck / scan (schedule)". An active run whose jobs have not
+// arrived yet gets one waiting row naming the run, so a queued workflow is
+// never invisible just because the commit's other runs have jobs.
+func (c commitGroup) jobRows() []branchJobRow {
+	annotate := c.titledFromPush()
+	var rows []branchJobRow
+	for _, run := range c.Runs {
+		suffix := ""
+		if annotate && run.Event != "push" && run.Event != "" {
+			suffix = fmt.Sprintf(" (%s)", run.Event)
+		}
+		for _, job := range run.Jobs {
+			rows = append(rows, branchJobRow{job: job, label: formatBranchJobName(job) + suffix})
+		}
+		if len(run.Jobs) == 0 && isActiveBranchRun(run.Status) {
+			name := run.WorkflowName
+			if name == "" {
+				name = run.DisplayTitle
+			}
+			rows = append(rows, branchJobRow{
+				job:     ghclient.CheckRunInfo{Status: run.Status, Conclusion: run.Conclusion},
+				label:   firstLine(name) + suffix,
+				waiting: true,
+			})
+		}
+	}
+	return rows
+}
+
+// waitingForJobsText stands in for a duration while a run has no jobs yet.
+const waitingForJobsText = "Waiting for jobs..."
+
+// aggregateStatus folds a commit's runs and their jobs into the synthetic
+// status/conclusion pair its row is drawn with, so the row reuses
+// GetCheckIcon and styleForCheck. It is worst-of: any failed run or job;
+// otherwise running; otherwise queued; otherwise the least successful
+// completed conclusion (cancelled, then skipped, then anything else that
+// is not success); success only when everything succeeded. A job's own
+// conclusion is more telling than its run's (a timed-out job reads
+// "failure" at the run level), so jobs are consulted first.
+func aggregateStatus(runs []ghclient.BranchRunData) (string, string) {
+	var (
+		any             bool
+		jobFailure      string
+		runFailure      string
+		leastSuccess    string
+		running, queued bool
+	)
+	// rank orders completed conclusions that are neither a failure nor a
+	// success; lower is worse.
+	rank := func(conclusion string) int {
+		switch conclusion {
+		case "cancelled":
+			return 1
+		case "skipped":
+			return 2
+		default:
+			return 3
+		}
+	}
+	see := func(status, conclusion string, failure *string) {
+		any = true
+		switch status {
+		case "completed":
+			switch {
+			case ghclient.FailureConclusion(conclusion):
+				if *failure == "" {
+					*failure = conclusion
+				}
+			case conclusion == "success", conclusion == "":
+			default:
+				if leastSuccess == "" || rank(conclusion) < rank(leastSuccess) {
+					leastSuccess = conclusion
+				}
+			}
+		case "in_progress":
+			running = true
+		default:
+			queued = true
+		}
+	}
+	for _, run := range runs {
+		see(run.Status, run.Conclusion, &runFailure)
+		for _, job := range run.Jobs {
+			see(job.Status, job.Conclusion, &jobFailure)
+		}
+	}
+
+	failure := jobFailure
+	if failure == "" {
+		failure = runFailure
+	}
+	switch {
+	case failure != "":
+		return "completed", failure
+	case running:
+		return "in_progress", ""
+	case queued:
+		return "queued", ""
+	case leastSuccess != "":
+		return "completed", leastSuccess
+	case any:
+		return "completed", "success"
+	default:
+		return "queued", ""
+	}
+}
+
+// formatCommitDuration returns the time across a commit's runs: elapsed
+// since its first run started while any is still queued or running, and the
+// total from that start to when its last run finished once all have
+// completed. Queued runs that have not started count from their creation.
+// "-" when no timestamp is known, or the time is not positive.
+func formatCommitDuration(runs []ghclient.BranchRunData) string {
+	var start, end time.Time
+	active := false
+	for _, run := range runs {
+		at := run.RunStartedAt
+		if at.IsZero() {
+			at = run.CreatedAt
+		}
+		if !at.IsZero() && (start.IsZero() || at.Before(start)) {
+			start = at
+		}
+		if isActiveBranchRun(run.Status) {
+			active = true
+		} else if finished := runCompletionTime(run); finished.After(end) {
+			end = finished
+		}
+	}
+	if start.IsZero() {
+		return "-"
+	}
+	if !active && !end.IsZero() {
+		if total := end.Sub(start); total > 0 {
+			return timing.FormatDuration(total)
+		}
+		return "-"
+	}
+	if runtime := time.Since(start); runtime > 0 {
+		return timing.FormatDuration(runtime)
+	}
+	return "-"
+}
+
+// firstLine returns the first line of s, trimmed.
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return strings.TrimSpace(line)
+}
+
+// branchJobRow is one row of a commit group's job list: either a job with
+// the label it renders under, normally "Workflow / Job" (formatBranchJobName),
+// or — when waiting is set — a stand-in for an active run whose jobs have
+// not arrived yet, labelled with the run's name.
+type branchJobRow struct {
+	job     ghclient.CheckRunInfo
+	label   string
+	waiting bool
+}
+
+// renderBranchRunJob renders a single job row under a commit row, indented
+// four spaces, with its name and duration columns aligned by widths. A
+// waiting row shows "Waiting for jobs..." in place of a duration.
+func (m RepoModel) renderBranchRunJob(row branchJobRow, widths branchRunColumnWidths) string {
+	job := row.job
 	icon := GetCheckIcon(job.Status, job.Conclusion)
 	style := styleForCheck(job.Status, job.Conclusion, m.styles)
 
-	nameText := formatBranchJobNameTruncate(job, widths.nameWidth)
+	nameText := truncateToWidth(row.label, widths.nameWidth)
 	namePad := max(widths.nameWidth-runewidth.StringWidth(nameText), 0)
 	nameCol := nameText + strings.Repeat(" ", namePad)
 
 	durationText := formatBranchJobDuration(job)
+	if row.waiting {
+		durationText = waitingForJobsText
+	}
 	durationPad := max(widths.durationWidth-runewidth.StringWidth(durationText), 0)
 	durationCol := strings.Repeat(" ", durationPad) + durationText
 
@@ -297,20 +604,6 @@ func styleForCheck(status, conclusion string, styles Styles) lipgloss.Style {
 	}
 }
 
-// formatBranchRunDuration returns a display duration for a standalone run header.
-func formatBranchRunDuration(run ghclient.BranchRunData) string {
-	if !run.RunStartedAt.IsZero() {
-		switch run.Status {
-		case "in_progress", "queued", "waiting":
-			runtime := time.Since(run.RunStartedAt)
-			if runtime > 0 {
-				return timing.FormatDuration(runtime)
-			}
-		}
-	}
-	return "-"
-}
-
 // formatBranchJobName formats a job name as "Workflow / Job" or "Job".
 func formatBranchJobName(job ghclient.CheckRunInfo) string {
 	if job.WorkflowName != "" {
@@ -319,13 +612,12 @@ func formatBranchJobName(job ghclient.CheckRunInfo) string {
 	return job.Name
 }
 
-// formatBranchJobNameTruncate truncates a job name to maxWidth with an ellipsis.
-func formatBranchJobNameTruncate(job ghclient.CheckRunInfo, maxWidth int) string {
-	name := formatBranchJobName(job)
-	if runewidth.StringWidth(name) <= maxWidth {
-		return name
+// truncateToWidth truncates s to maxWidth terminal cells with an ellipsis.
+func truncateToWidth(s string, maxWidth int) string {
+	if runewidth.StringWidth(s) <= maxWidth {
+		return s
 	}
-	return runewidth.Truncate(name, maxWidth, "…")
+	return runewidth.Truncate(s, maxWidth, "…")
 }
 
 // formatBranchJobDuration returns a display duration for a single job.
@@ -358,8 +650,9 @@ type branchRunColumnWidths struct {
 	durationWidth int
 }
 
-// calculateBranchRunColumnWidths scans jobs to size the name and duration columns.
-func calculateBranchRunColumnWidths(jobs []ghclient.CheckRunInfo) branchRunColumnWidths {
+// calculateBranchRunColumnWidths scans a commit's job rows to size the name
+// and duration columns, so every job under the commit lines up.
+func calculateBranchRunColumnWidths(rows []branchJobRow) branchRunColumnWidths {
 	const (
 		minNameWidth     = 20
 		maxNameWidth     = 60
@@ -371,45 +664,26 @@ func calculateBranchRunColumnWidths(jobs []ghclient.CheckRunInfo) branchRunColum
 		durationWidth: minDurationWidth,
 	}
 
-	for _, job := range jobs {
-		name := formatBranchJobName(job)
-		nameLen := runewidth.StringWidth(name)
+	for _, row := range rows {
+		nameLen := runewidth.StringWidth(row.label)
 		if nameLen > widths.nameWidth && nameLen <= maxNameWidth {
 			widths.nameWidth = nameLen
 		} else if nameLen > maxNameWidth {
 			widths.nameWidth = maxNameWidth
 		}
 
-		durationText := formatBranchJobDuration(job)
+		// A waiting row's text overflows the duration column rather than
+		// sizing it, so one queued run can't push every duration right.
+		if row.waiting {
+			continue
+		}
+		durationText := formatBranchJobDuration(row.job)
 		if runewidth.StringWidth(durationText) > widths.durationWidth {
 			widths.durationWidth = runewidth.StringWidth(durationText)
 		}
 	}
 
 	return widths
-}
-
-// groupBranchRunsByBranch groups standalone runs by their HeadBranch.
-func (m RepoModel) groupBranchRunsByBranch() map[string][]ghclient.BranchRunData {
-	groups := make(map[string][]ghclient.BranchRunData)
-	for _, run := range m.standaloneRuns {
-		branch := run.HeadBranch
-		if branch == "" {
-			branch = "(unknown)"
-		}
-		groups[branch] = append(groups[branch], run)
-	}
-	return groups
-}
-
-// sortedBranchNames returns branch names sorted alphabetically for stable rendering.
-func sortedBranchNames(groups map[string][]ghclient.BranchRunData) []string {
-	names := make([]string, 0, len(groups))
-	for name := range groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // pluralS returns "s" when n != 1, else "".

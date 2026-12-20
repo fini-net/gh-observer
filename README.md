@@ -326,10 +326,10 @@ unavailable). Exit code follows the same convention: 0 if all jobs succeed,
 `--repo` opens a persistent overview of every active workflow on a repository.
 It shows open PRs (each with its checks grouped underneath) alongside
 standalone non-PR workflow runs (post-merge, scheduled, or `workflow_dispatch`)
-grouped by branch. Completed checks fade out of the view after a configurable
-window so the screen stays focused on what's still active. Repo mode is
-always interactive — it keeps running until you quit with `q`/`ctrl+c` and
-never auto-exits.
+grouped by branch and commit. Completed checks fade out of the view after a
+configurable window so the screen stays focused on what's still active. Repo
+mode is always interactive — it keeps running until you quit with `q`/`ctrl+c`
+and never auto-exits.
 
 ```bash
 # Auto-detect owner/repo from the current git remote's origin URL
@@ -349,7 +349,7 @@ since a persistent watcher has no one-shot output.
 
 ```ShellOutput
 fini-net/gh-observer  15:04:05 UTC
-3 active PRs  •  1 branch run  •  Updated 4s ago
+3 active PRs  •  2 branch runs  •  Updated 4s ago
 
 PR #142: Refactor token handling
   15s ✓ CUE Validation / verify                        6s         -
@@ -364,20 +364,24 @@ PR #137: Update docs
   3m  ✓ MarkdownLint / lint                              5s        -
 
 Branch: main
-  ✓ Deploy to staging (deploy)                          2m 10s
-    ✓ CI / build                                       1m 20s
-    ✓ CI / deploy                                        50s
-  ◐ CI / release (schedule)                            1m 05s
-    ◐ build                                           1m 05s
+  ◐ 6af31c2 Refactor token handling                     9m 02s
+    ✓ CI / build                                        1m 20s
+    ✓ CI / deploy                                          50s
+    ◐ Release / publish (workflow_dispatch)              1m 05s
 
 Press q to quit
 ```
 
 PR groups show each check's queue latency, runtime, and historical average
-(when available). Standalone branch runs show a run header (icon, title,
-event annotation, elapsed time) followed by indented job rows. Transient
-fetch errors (e.g. 504 Gateway Timeout) do not replace the screen: the last
-good state stays visible with a red error line so polling can self-heal.
+(when available). Standalone runs are grouped by branch and then by commit:
+one row per head commit, showing the worst status of its jobs, the short SHA,
+the commit subject, and the time across its runs, with the jobs of every
+workflow that ran on that commit indented below. A run that was not
+triggered by a push (scheduled, dispatched, and so on) is named by its
+workflow and keeps its event as an annotation. A commit fades out as a unit
+once all of its runs have finished. Transient fetch errors (e.g. 504
+Gateway Timeout) do not replace the screen: the last good state stays
+visible with a red error line so polling can self-heal.
 
 ### Scroll through long output
 

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	ghclient "github.com/fini-net/gh-observer/v4/internal/github"
-	"github.com/mattn/go-runewidth"
 )
 
 // probe is a fixed sentinel rendered through each style to compare identity.
@@ -72,50 +71,6 @@ func TestStyleForCheck(t *testing.T) {
 	}
 }
 
-func TestFormatBranchRunDuration(t *testing.T) {
-	tests := []struct {
-		name   string
-		run    ghclient.BranchRunData
-		wantFn func(string) bool
-	}{
-		{
-			name:   "zero start time",
-			run:    ghclient.BranchRunData{Status: "in_progress"},
-			wantFn: func(s string) bool { return s == "-" },
-		},
-		{
-			name: "in_progress with start time",
-			run:  ghclient.BranchRunData{Status: "in_progress", RunStartedAt: time.Now().Add(-3 * time.Minute)},
-			wantFn: func(s string) bool {
-				return s != "-" && s != ""
-			},
-		},
-		{
-			name: "queued with start time",
-			run:  ghclient.BranchRunData{Status: "queued", RunStartedAt: time.Now().Add(-30 * time.Second)},
-			wantFn: func(s string) bool {
-				return s != "-" && s != ""
-			},
-		},
-		{
-			name: "completed ignores start time",
-			run:  ghclient.BranchRunData{Status: "completed", RunStartedAt: time.Now().Add(-3 * time.Minute)},
-			wantFn: func(s string) bool {
-				return s == "-"
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := formatBranchRunDuration(tt.run)
-			if !tt.wantFn(got) {
-				t.Errorf("formatBranchRunDuration() = %q, unexpected", got)
-			}
-		})
-	}
-}
-
 func TestFormatBranchJobName(t *testing.T) {
 	tests := []struct {
 		name string
@@ -139,46 +94,6 @@ func TestFormatBranchJobName(t *testing.T) {
 			got := formatBranchJobName(tt.job)
 			if got != tt.want {
 				t.Errorf("formatBranchJobName() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestFormatBranchJobNameTruncate(t *testing.T) {
-	tests := []struct {
-		name string
-		job  ghclient.CheckRunInfo
-		max  int
-		want string
-	}{
-		{
-			name: "under limit unchanged",
-			job:  ghclient.CheckRunInfo{Name: "build", WorkflowName: "CI"},
-			max:  20,
-			want: "CI / build",
-		},
-		{
-			name: "over limit truncated with ellipsis",
-			job:  ghclient.CheckRunInfo{Name: "a-very-long-job-name-here", WorkflowName: "CI"},
-			max:  12,
-			want: "CI / a-very…",
-		},
-		{
-			name: "no workflow name over limit",
-			job:  ghclient.CheckRunInfo{Name: "a-very-long-job-name-here"},
-			max:  10,
-			want: "a-very-lo…",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := formatBranchJobNameTruncate(tt.job, tt.max)
-			if got != tt.want {
-				t.Errorf("formatBranchJobNameTruncate() = %q, want %q", got, tt.want)
-			}
-			if runewidth.StringWidth(got) > tt.max {
-				t.Errorf("width = %d exceeds max %d", runewidth.StringWidth(got), tt.max)
 			}
 		})
 	}
@@ -247,108 +162,6 @@ func TestFormatBranchJobDuration(t *testing.T) {
 				t.Errorf("formatBranchJobDuration() = %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestCalculateBranchRunColumnWidths(t *testing.T) {
-	shortJob := ghclient.CheckRunInfo{Name: "build", WorkflowName: "CI"}
-	longJob := ghclient.CheckRunInfo{
-		Name:         "a-job-name-that-is-quite-long-and-exceeds-the-default",
-		WorkflowName: "SomeWorkflow",
-	}
-	veryLongJob := ghclient.CheckRunInfo{
-		Name:         strings.Repeat("x", 100),
-		WorkflowName: "WF",
-	}
-	completedJob := ghclient.CheckRunInfo{
-		Status:      "completed",
-		StartedAt:   ptrTime(time.Now().Add(-1 * time.Hour)),
-		CompletedAt: ptrTime(time.Now()),
-	}
-
-	t.Run("empty jobs returns minimums", func(t *testing.T) {
-		w := calculateBranchRunColumnWidths(nil)
-		if w.nameWidth != 20 || w.durationWidth != 5 {
-			t.Errorf("got %+v, want minimums (20, 5)", w)
-		}
-	})
-
-	t.Run("short job stays at name minimum", func(t *testing.T) {
-		w := calculateBranchRunColumnWidths([]ghclient.CheckRunInfo{shortJob})
-		if w.nameWidth != 20 {
-			t.Errorf("nameWidth = %d, want 20", w.nameWidth)
-		}
-	})
-
-	t.Run("long job grows to fit", func(t *testing.T) {
-		w := calculateBranchRunColumnWidths([]ghclient.CheckRunInfo{shortJob, longJob})
-		want := runewidth.StringWidth("SomeWorkflow / " + longJob.Name)
-		if want > 60 {
-			want = 60 // capped at maxNameWidth
-		}
-		if w.nameWidth != want {
-			t.Errorf("nameWidth = %d, want %d", w.nameWidth, want)
-		}
-	})
-
-	t.Run("oversize job capped at max", func(t *testing.T) {
-		w := calculateBranchRunColumnWidths([]ghclient.CheckRunInfo{veryLongJob})
-		if w.nameWidth != 60 {
-			t.Errorf("nameWidth = %d, want capped at 60", w.nameWidth)
-		}
-	})
-
-	t.Run("duration width grows for long durations", func(t *testing.T) {
-		w := calculateBranchRunColumnWidths([]ghclient.CheckRunInfo{completedJob})
-		if w.durationWidth <= 5 {
-			t.Errorf("durationWidth = %d, want > 5", w.durationWidth)
-		}
-	})
-}
-
-func TestGroupBranchRunsByBranch(t *testing.T) {
-	m := RepoModel{
-		standaloneRuns: []ghclient.BranchRunData{
-			{RunID: 1, HeadBranch: "main"},
-			{RunID: 2, HeadBranch: "dev"},
-			{RunID: 3, HeadBranch: ""},
-			{RunID: 4, HeadBranch: "main"},
-		},
-	}
-
-	groups := m.groupBranchRunsByBranch()
-
-	if len(groups) != 3 {
-		t.Fatalf("groups = %d, want 3", len(groups))
-	}
-	if len(groups["main"]) != 2 {
-		t.Errorf("main group = %d runs, want 2", len(groups["main"]))
-	}
-	if len(groups["dev"]) != 1 {
-		t.Errorf("dev group = %d runs, want 1", len(groups["dev"]))
-	}
-	if len(groups["(unknown)"]) != 1 {
-		t.Errorf("(unknown) group = %d runs, want 1 (empty branch label)", len(groups["(unknown)"]))
-	}
-}
-
-func TestSortedBranchNames(t *testing.T) {
-	groups := map[string][]ghclient.BranchRunData{
-		"zebra":  nil,
-		"alpha":  nil,
-		"midway": nil,
-	}
-
-	got := sortedBranchNames(groups)
-	want := []string{"alpha", "midway", "zebra"}
-
-	if len(got) != len(want) {
-		t.Fatalf("len = %d, want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("sortedBranchNames()[%d] = %q, want %q", i, got[i], want[i])
-		}
 	}
 }
 
@@ -492,133 +305,6 @@ func TestRenderRepoCheckRun(t *testing.T) {
 		}
 		if !strings.Contains(line, FormatCheckName(check)) {
 			t.Errorf("renderRepoCheckRun(%q) missing check name, got %q", check.Name, line)
-		}
-	}
-}
-
-func TestRenderStandaloneRunsSection(t *testing.T) {
-	m := makeRepoModelForRender()
-	now := time.Now()
-
-	m.standaloneRuns = []ghclient.BranchRunData{
-		{
-			RunID:        101,
-			DisplayTitle: "Nightly build",
-			HeadBranch:   "main",
-			Event:        "schedule",
-			Status:       "in_progress",
-			RunStartedAt: now.Add(-5 * time.Minute),
-			Jobs: []ghclient.CheckRunInfo{
-				{Name: "nightly-test", WorkflowName: "Nightly", Status: "in_progress", StartedAt: ptrTime(now.Add(-4 * time.Minute))},
-			},
-		},
-		{
-			RunID:        102,
-			DisplayTitle: "Manual dispatch",
-			HeadBranch:   "dev",
-			Event:        "push",
-			Status:       "queued",
-		},
-		{
-			RunID:        103,
-			DisplayTitle: "",
-			WorkflowName: "Fallback WF",
-			HeadBranch:   "dev",
-			Status:       "completed",
-			Conclusion:   "success",
-			RunStartedAt: now.Add(-2 * time.Minute),
-		},
-	}
-
-	var b strings.Builder
-	m.renderStandaloneRunsSection(&b)
-	out := stripANSI(b.String())
-
-	if !strings.Contains(out, "Branch: main") {
-		t.Errorf("output missing 'Branch: main' header, got:\n%s", out)
-	}
-	if !strings.Contains(out, "Branch: dev") {
-		t.Errorf("output missing 'Branch: dev' header (groups must render sorted), got:\n%s", out)
-	}
-	if !strings.Contains(out, "Nightly build") {
-		t.Errorf("output missing run title, got:\n%s", out)
-	}
-	if !strings.Contains(out, "(schedule)") {
-		t.Errorf("output missing event annotation, got:\n%s", out)
-	}
-	if strings.Contains(out, "(push)") {
-		t.Errorf("push event should not be annotated, got:\n%s", out)
-	}
-	if !strings.Contains(out, "Fallback WF") {
-		t.Errorf("output missing workflow-name fallback for empty title, got:\n%s", out)
-	}
-	if !strings.Contains(out, "Nightly / nightly-test") {
-		t.Errorf("output missing job row, got:\n%s", out)
-	}
-	if !strings.Contains(out, "Waiting for jobs...") {
-		t.Errorf("output missing waiting placeholder for active run with no jobs, got:\n%s", out)
-	}
-}
-
-func TestRenderBranchRunHeader(t *testing.T) {
-	m := makeRepoModelForRender()
-
-	tests := []struct {
-		name        string
-		run         ghclient.BranchRunData
-		wantSubstr  string
-		wantMissing string
-	}{
-		{
-			name:       "push event not annotated",
-			run:        ghclient.BranchRunData{DisplayTitle: "Commit run", Event: "push", Status: "completed", Conclusion: "success"},
-			wantSubstr: "Commit run",
-		},
-		{
-			name:       "workflow_dispatch event annotated",
-			run:        ghclient.BranchRunData{DisplayTitle: "Dispatched run", Event: "workflow_dispatch", Status: "completed", Conclusion: "success"},
-			wantSubstr: "Dispatched run (workflow_dispatch)",
-		},
-		{
-			name:       "variation selectors stripped from title",
-			run:        ghclient.BranchRunData{DisplayTitle: "Title ☑️", Event: "push", Status: "completed", Conclusion: "success"},
-			wantSubstr: "Title ☑",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var b strings.Builder
-			m.renderBranchRunHeader(&b, tt.run)
-			out := stripANSI(b.String())
-			if !strings.Contains(out, tt.wantSubstr) {
-				t.Errorf("output missing %q, got:\n%s", tt.wantSubstr, out)
-			}
-			if tt.wantMissing != "" && strings.Contains(out, tt.wantMissing) {
-				t.Errorf("output should not contain %q, got:\n%s", tt.wantMissing, out)
-			}
-		})
-	}
-}
-
-func TestRenderBranchRunJob(t *testing.T) {
-	m := makeRepoModelForRender()
-	now := time.Now()
-
-	jobs := []ghclient.CheckRunInfo{
-		{Name: "build", WorkflowName: "CI", Status: "completed", Conclusion: "failure", StartedAt: ptrTime(now.Add(-2 * time.Minute)), CompletedAt: ptrTime(now.Add(-1 * time.Minute))},
-		{Name: "test", WorkflowName: "CI", Status: "completed", Conclusion: "success", StartedAt: ptrTime(now.Add(-2 * time.Minute)), CompletedAt: ptrTime(now.Add(-1 * time.Minute))},
-	}
-
-	widths := calculateBranchRunColumnWidths(jobs)
-
-	for _, job := range jobs {
-		line := m.renderBranchRunJob(job, widths)
-		if !strings.HasSuffix(line, "\n") {
-			t.Errorf("renderBranchRunJob(%q) should end with newline", job.Name)
-		}
-		if !strings.Contains(line, "CI / "+job.Name) {
-			t.Errorf("renderBranchRunJob(%q) missing job name, got %q", job.Name, line)
 		}
 	}
 }
