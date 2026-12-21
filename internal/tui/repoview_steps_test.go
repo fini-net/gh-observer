@@ -610,6 +610,37 @@ func TestFinishedJobGetsItsFinalSteps(t *testing.T) {
 	}
 }
 
+func TestReRunJobIsLookedUpAfresh(t *testing.T) {
+	// Re-running a job replaces its check runs, so the job comes back
+	// under a new node ID with nothing carried over from the old one.
+	now := time.Now()
+	m := makeRepoModelForRender()
+	m.showSteps = true
+	m.fetchReceived = true
+	m.rateLimitRemaining = 4000
+	old := ghclient.CheckRunInfo{
+		Name: "build", WorkflowName: "CI", Status: "completed", Conclusion: "success",
+		CheckRunNodeID: "CR_old", StartedAt: ptrTime(now.Add(-3 * time.Minute)), CompletedAt: ptrTime(now.Add(-2 * time.Minute)),
+		Steps: makeSteps("s", "completed"), StepsFetched: true,
+	}
+	again := ghclient.CheckRunInfo{
+		Name: "build", WorkflowName: "CI", Status: "in_progress",
+		CheckRunNodeID: "CR_new", StartedAt: ptrTime(now),
+	}
+	m.prs = map[int]PRViewData{1: {Title: "One", CycleStartTime: now, CheckRuns: []ghclient.CheckRunInfo{old}}}
+
+	newModel, cmd := m.Update(RepoChecksUpdateMsg{PRData: map[int]ghclient.PRCheckData{
+		1: {Number: 1, Title: "One", CheckRuns: []ghclient.CheckRunInfo{again}},
+	}})
+	got := repoModelFrom(t, newModel).prs[1].CheckRuns[0]
+	if cmd == nil {
+		t.Error("the re-run job's steps were not looked up")
+	}
+	if len(got.Steps) != 0 || got.StepsFetched {
+		t.Errorf("the re-run job inherited %d steps, fetched %v, from the check run it replaced; want none", len(got.Steps), got.StepsFetched)
+	}
+}
+
 func TestRepoStepsUpdate(t *testing.T) {
 	now := time.Now()
 	steps := makeSteps("s", "completed", "in_progress")

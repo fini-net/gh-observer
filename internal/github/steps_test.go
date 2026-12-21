@@ -481,19 +481,34 @@ func TestFetchCheckRunSteps(t *testing.T) {
 		}
 
 		t.Run("but an error of another kind fails the request", func(t *testing.T) {
-			for _, bad := range []struct{ kind, path string }{
-				{"FORBIDDEN", "c1"}, {"NOT_FOUND", "elsewhere"}, {"NOT_FOUND", "c9"},
+			// A path can lead through a list, where it holds an index.
+			for _, bad := range []struct {
+				kind string
+				path []any
+			}{
+				{"FORBIDDEN", []any{"c1"}},
+				{"NOT_FOUND", []any{"elsewhere"}},
+				{"NOT_FOUND", []any{"c9"}},
+				{"NOT_FOUND", []any{"c1", "steps", "nodes", 2}},
+				{"FIELD_ERROR", []any{"c1", "steps", "nodes", 2}},
 			} {
 				failing := &stepsServer{respondWith: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"data":   map[string]any{"c0": nil, "c1": nil},
-						"errors": []map[string]any{{"type": bad.kind, "path": []string{bad.path}, "message": "nope"}},
+						"errors": []map[string]any{{"type": bad.kind, "path": bad.path, "message": "the real message"}},
 					})
 				}}
 				url, client := failing.start(t)
-				if _, _, err := fetchCheckRunSteps(ctx, client, url, []string{"CR_a", "CR_b"}); err == nil {
-					t.Errorf("an error of type %s at %s gave no error, want the request to fail", bad.kind, bad.path)
+				_, _, err := fetchCheckRunSteps(ctx, client, url, []string{"CR_a", "CR_b"})
+				if err == nil {
+					t.Errorf("an error of type %s at %v gave no error, want the request to fail", bad.kind, bad.path)
+					continue
+				}
+				// What is reported is the error the API sent, not a failure to
+				// read the response that held it.
+				if !strings.Contains(err.Error(), "the real message") || strings.Contains(err.Error(), "decoding steps response") {
+					t.Errorf("an error of type %s at %v reported %v, want the API's message", bad.kind, bad.path, err)
 				}
 			}
 		})
@@ -529,6 +544,15 @@ func TestFetchCheckRunSteps(t *testing.T) {
 			t.Errorf("error = %v, want one naming the check run that got no result", err)
 		}
 	})
+}
+
+func TestChunkStrings(t *testing.T) {
+	if got := chunkStrings(nil, 50); len(got) != 0 {
+		t.Errorf("chunkStrings(nil) = %v, want no chunks", got)
+	}
+	if got := chunkStrings([]string{"a"}, 50); len(got) != 1 || len(got[0]) != 1 {
+		t.Errorf("chunkStrings([a]) = %v, want one chunk holding it", got)
+	}
 }
 
 func TestResponseExcerpt(t *testing.T) {

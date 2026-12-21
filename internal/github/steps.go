@@ -40,7 +40,9 @@ type CheckRunSteps struct {
 const (
 	// defaultGraphQLURL is api.github.com's GraphQL endpoint, which
 	// APIURLsForHost leaves blank for the public host (the GraphQL client
-	// library supplies it); a request built by hand needs the literal.
+	// library supplies it); a request built by hand needs the literal. It
+	// has to be the endpoint the library uses, api.github.com/graphql, so
+	// that the two kinds of request go to the same place.
 	defaultGraphQLURL = "https://api.github.com/graphql"
 
 	// maxStepsCheckRunsPerQuery caps how many check runs one steps request
@@ -196,11 +198,13 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 	var response struct {
 		Data map[string]json.RawMessage `json:"data"`
 		// An error's type and path tell a check run that is not found from a
-		// failure of the request.
+		// failure of the request. A path leads to what failed and holds an
+		// index wherever it passes into a list, so its elements are names or
+		// numbers.
 		Errors []struct {
-			Message string   `json:"message"`
-			Type    string   `json:"type"`
-			Path    []string `json:"path"`
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Path    []any  `json:"path"`
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
@@ -213,8 +217,14 @@ func fetchStepsChunk(ctx context.Context, client *http.Client, endpoint string, 
 	gone := make(map[string]bool)
 	var messages []error
 	for _, e := range response.Errors {
-		if e.Type == "NOT_FOUND" && len(e.Path) == 1 && aliasIn(len(ids), e.Path[0]) {
-			gone[e.Path[0]] = true
+		// An error belongs to one check run only when its path is that
+		// check run's alias alone.
+		alias, isAlias := "", len(e.Path) == 1
+		if isAlias {
+			alias, isAlias = e.Path[0].(string)
+		}
+		if e.Type == "NOT_FOUND" && isAlias && aliasIn(len(ids), alias) {
+			gone[alias] = true
 			continue
 		}
 		kind := e.Type
@@ -331,8 +341,12 @@ func uniqueNonEmpty(list []string) []string {
 	return out
 }
 
-// chunkStrings splits list into runs of at most size items.
+// chunkStrings splits list into runs of at most size items. An empty list
+// is no chunks, not one empty one.
 func chunkStrings(list []string, size int) [][]string {
+	if len(list) == 0 {
+		return nil
+	}
 	var chunks [][]string
 	for len(list) > size {
 		chunks = append(chunks, list[:size])
