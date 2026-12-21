@@ -27,11 +27,18 @@ type RepoRunsUpdateMsg struct {
 	Err                error
 }
 
+// stepsAnswer is what one steps lookup found for a check run, and the
+// state that check run was in when the lookup was sent (issue #651).
+type stepsAnswer struct {
+	ghclient.CheckRunSteps
+	lookedUpAs string
+}
+
 // RepoStepsUpdateMsg carries the workflow steps of PR checks, looked up by
 // node ID while the steps toggle is on (issue #651). Standalone runs' jobs
 // need no lookup: the REST jobs response already carries their steps.
 type RepoStepsUpdateMsg struct {
-	Steps              map[string]ghclient.CheckRunSteps
+	Steps              map[string]stepsAnswer
 	RateLimitRemaining int
 	Err                error
 }
@@ -263,6 +270,12 @@ func (m RepoModel) stepsHeld() map[string]ghclient.CheckRunInfo {
 	return held
 }
 
+// stepsTarget is a PR check to look up the steps of, and the state that
+// check is in.
+type stepsTarget struct {
+	nodeID, status string
+}
+
 // fetchStepsCmd returns a lookup of the steps the view is missing, or nil
 // when steps are hidden or nothing visible lacks them.
 func (m RepoModel) fetchStepsCmd() tea.Cmd {
@@ -276,16 +289,16 @@ func (m RepoModel) fetchStepsCmd() tea.Cmd {
 	return fetchRepoSteps(m.ctx, m.token, m.host, targets)
 }
 
-// stepsTargets lists the node IDs of the PR checks whose steps to look up:
-// those still queued or running, whose steps change as the job advances,
-// and completed ones the lookup has not answered for yet. A completed
-// check is asked about once, whether it turned out to have steps or not:
-// a third-party app's check run has none, and asking again on every poll
-// could not change that. Checks without a node ID (commit statuses, and
-// PR mode's checks) are skipped, as are extras under a PR, which come from
-// the REST jobs path with their steps already.
-func (m RepoModel) stepsTargets() []string {
-	var targets []string
+// stepsTargets lists the PR checks whose steps to look up, each with the
+// state it is in: those still queued or running, whose steps change as the
+// job advances, and completed ones the lookup has not answered for yet. A
+// completed check is asked about once, whether it turned out to have steps
+// or not: a third-party app's check run has none, and asking again on every
+// poll could not change that. Checks without a node ID (commit statuses,
+// and PR mode's checks) are skipped, as are extras under a PR, which come
+// from the REST jobs path with their steps already.
+func (m RepoModel) stepsTargets() []stepsTarget {
+	var targets []stepsTarget
 	for _, prNum := range m.sortedPRNumbers() {
 		for _, cr := range m.prs[prNum].CheckRuns {
 			if cr.CheckRunNodeID == "" {
@@ -294,7 +307,7 @@ func (m RepoModel) stepsTargets() []string {
 			if cr.Status == "completed" && cr.StepsFetched {
 				continue
 			}
-			targets = append(targets, cr.CheckRunNodeID)
+			targets = append(targets, stepsTarget{nodeID: cr.CheckRunNodeID, status: cr.Status})
 		}
 	}
 	return targets
@@ -305,10 +318,16 @@ func (m RepoModel) stepsTargets() []string {
 // lookup did not cover (no longer visible, or replaced since) keep what
 // they have.
 //
-// Lookups can overlap: one started by pressing s and one that followed a
-// checks update. Should an older response land after a newer one, it
-// overwrites the newer steps for a moment; the next poll's lookup corrects
-// that, so nothing tracks which lookup a response belongs to.
+// An answer describes a check run in the state it was in when asked about.
+// Should the check have changed state since, as when a running job has
+// finished, the answer is out of date for it and is ignored: applying it
+// would leave a finished job showing the steps of a moment ago and mark it
+// answered, so that its final steps were never fetched. A lookup for the
+// job in its new state was sent when its state changed, or follows on the
+// next poll. Answers for a check still in the state they were asked about
+// are applied whatever order they arrive in: for a job still running the
+// newest is only a poll away, and for one that has finished they are the
+// same.
 //
 // A failed lookup is non-fatal. It is made of several requests, so what
 // the ones that succeeded found is still applied, and only the checks
@@ -324,11 +343,11 @@ func (m *RepoModel) handleRepoStepsUpdate(msg RepoStepsUpdateMsg) (tea.Model, te
 
 	for prNum, pr := range m.prs {
 		for i, cr := range pr.CheckRuns {
-			found, ok := msg.Steps[cr.CheckRunNodeID]
-			if !ok {
+			answer, ok := msg.Steps[cr.CheckRunNodeID]
+			if !ok || answer.lookedUpAs != cr.Status {
 				continue
 			}
-			cr.Steps, cr.StepsOmitted, cr.StepsFetched = found.Steps, found.Omitted, true
+			cr.Steps, cr.StepsOmitted, cr.StepsFetched = answer.Steps, answer.Omitted, true
 			pr.CheckRuns[i] = cr
 		}
 		m.prs[prNum] = pr
@@ -547,15 +566,34 @@ func fetchRepoCheckRuns(ctx context.Context, token, host, owner, repo string) te
 
 // fetchRepoSteps looks up the workflow steps of PR checks by their node IDs
 // (issue #651).
-func fetchRepoSteps(ctx context.Context, token, host string, nodeIDs []string) tea.Cmd {
+func fetchRepoSteps(ctx context.Context, token, host string, targets []stepsTarget) tea.Cmd {
 	return func() tea.Msg {
-		steps, rateLimit, err := ghclient.FetchRepoCheckRunSteps(ctx, token, host, nodeIDs)
+		nodeIDs := make([]string, len(targets))
+		for i, target := range targets {
+			nodeIDs[i] = target.nodeID
+		}
+		found, rateLimit, err := ghclient.FetchRepoCheckRunSteps(ctx, token, host, nodeIDs)
 		return RepoStepsUpdateMsg{
-			Steps:              steps,
+			Steps:              stepsAnswers(found, targets),
 			RateLimitRemaining: rateLimit,
 			Err:                err,
 		}
 	}
+}
+
+// stepsAnswers pairs what a lookup found for each check with the state
+// that check was in when the lookup was sent. A check the lookup got no
+// answer for, such as one whose request failed, has no entry.
+func stepsAnswers(found map[string]ghclient.CheckRunSteps, targets []stepsTarget) map[string]stepsAnswer {
+	answers := make(map[string]stepsAnswer, len(found))
+	for _, target := range targets {
+		result, ok := found[target.nodeID]
+		if !ok {
+			continue
+		}
+		answers[target.nodeID] = stepsAnswer{CheckRunSteps: result, lookedUpAs: target.status}
+	}
+	return answers
 }
 
 // fetchRepoRuns fetches standalone (non-PR) workflow runs and enriches them

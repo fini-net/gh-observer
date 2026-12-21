@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,146 @@ import (
 // Tests for the steps toggle in repo mode (issue #651).
 
 var keyS = tea.KeyPressMsg(tea.Key{Text: "s", Code: 's'})
+
+// lookupAnswers is what a steps lookup sent while its checks were in the
+// given state reports: what it found for each node ID named.
+func lookupAnswers(status string, found map[string]ghclient.CheckRunSteps) map[string]stepsAnswer {
+	answers := make(map[string]stepsAnswer, len(found))
+	for id, result := range found {
+		answers[id] = stepsAnswer{CheckRunSteps: result, lookedUpAs: status}
+	}
+	return answers
+}
+
+func TestStepsAnswersPairResultsWithTheirState(t *testing.T) {
+	found := map[string]ghclient.CheckRunSteps{
+		"CR_run":  {Steps: makeSteps("s", "in_progress")},
+		"CR_done": {Steps: makeSteps("s", "completed"), Omitted: 3},
+		"CR_odd":  {}, // found, but not something this lookup asked about
+	}
+	targets := []stepsTarget{
+		{nodeID: "CR_run", status: "in_progress"},
+		{nodeID: "CR_done", status: "completed"},
+		{nodeID: "CR_unanswered", status: "completed"}, // its request failed
+	}
+
+	answers := stepsAnswers(found, targets)
+	if len(answers) != 2 {
+		t.Fatalf("answers = %d, want 2 (only what was found for the checks asked about)", len(answers))
+	}
+	if got := answers["CR_run"]; got.lookedUpAs != "in_progress" || len(got.Steps) != 1 {
+		t.Errorf("answer for the running check = %+v, want its steps and the state it was asked in", got)
+	}
+	if got := answers["CR_done"]; got.lookedUpAs != "completed" || got.Omitted != 3 {
+		t.Errorf("answer for the finished check = %+v, want 3 steps left out and the state it was asked in", got)
+	}
+	if _, ok := answers["CR_unanswered"]; ok {
+		t.Error("a check the lookup got nothing for has an answer")
+	}
+	if _, ok := answers["CR_odd"]; ok {
+		t.Error("a check the lookup never asked about has an answer")
+	}
+}
+
+func TestStaleStepsAnswerIsIgnored(t *testing.T) {
+	// Two lookups for one job can be in flight at once: one sent while it
+	// was running, one sent after a poll showed it had finished. An
+	// answer sent for the job as it was running must not decide what the
+	// finished job shows, whichever arrives last.
+	now := time.Now()
+	running := makeSteps("running", "completed", "in_progress", "pending")
+	final := makeSteps("final", "completed", "completed", "completed")
+	stale := RepoStepsUpdateMsg{Steps: lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: running}})}
+	fresh := RepoStepsUpdateMsg{Steps: lookupAnswers("completed", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}})}
+	finished := RepoChecksUpdateMsg{PRData: map[int]ghclient.PRCheckData{1: {Number: 1, Title: "One", CheckRuns: []ghclient.CheckRunInfo{finishedCheck(now)}}}}
+
+	// A running job whose steps were fetched, then a poll showing it has
+	// finished, which sends a second lookup for its final steps.
+	started := func(t *testing.T) *RepoModel {
+		t.Helper()
+		m := makeRepoModelForRender()
+		m.showSteps = true
+		m.fetchReceived = true
+		m.rateLimitRemaining = 4000
+		job := ghclient.CheckRunInfo{
+			Name: "build", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_1",
+			StartedAt: ptrTime(now.Add(-2 * time.Minute)), Steps: running, StepsFetched: true,
+		}
+		m.prs = map[int]PRViewData{1: {Title: "One", CycleStartTime: now, CheckRuns: []ghclient.CheckRunInfo{job}}}
+		newModel, cmd := m.Update(finished)
+		if cmd == nil {
+			t.Fatal("no lookup was sent for the job after it finished")
+		}
+		return repoModelFrom(t, newModel)
+	}
+	apply := func(t *testing.T, m *RepoModel, msg tea.Msg) *RepoModel {
+		t.Helper()
+		return repoModelFrom(t, func() tea.Model {
+			newModel, _ := m.Update(msg)
+			return newModel
+		}())
+	}
+	jobSteps := func(m *RepoModel) (steps []ghclient.StepInfo, fetched bool) {
+		cr := m.prs[1].CheckRuns[0]
+		return cr.Steps, cr.StepsFetched
+	}
+	wantSteps := func(t *testing.T, m *RepoModel, want []ghclient.StepInfo, wantFetched bool, when string) {
+		t.Helper()
+		steps, fetched := jobSteps(m)
+		var names, wantNames []string
+		for _, s := range steps {
+			names = append(names, s.Name)
+		}
+		for _, s := range want {
+			wantNames = append(wantNames, s.Name)
+		}
+		if fetched != wantFetched || !slices.Equal(names, wantNames) {
+			t.Errorf("%s: showing %v, fetched %v; want %v, fetched %v", when, names, fetched, wantNames, wantFetched)
+		}
+	}
+
+	t.Run("the answer for the running job arrives after the one for the finished job", func(t *testing.T) {
+		m := apply(t, apply(t, started(t), fresh), stale)
+		wantSteps(t, m, final, true, "after both answers")
+		if _, cmd := m.Update(finished); cmd != nil {
+			t.Error("a finished job with its final steps was looked up again")
+		}
+	})
+
+	t.Run("the answer for the running job arrives before the one for the finished job", func(t *testing.T) {
+		m := started(t)
+		m = apply(t, m, stale)
+		wantSteps(t, m, running, false, "after the stale answer alone")
+		m = apply(t, m, fresh)
+		wantSteps(t, m, final, true, "after the fresh answer")
+	})
+
+	t.Run("a failed lookup for the finished job leaves it to be asked again", func(t *testing.T) {
+		m := apply(t, apply(t, started(t), stale), RepoStepsUpdateMsg{Err: errors.New("502 Bad Gateway")})
+		wantSteps(t, m, running, false, "after the failure")
+		if _, cmd := m.Update(finished); cmd == nil {
+			t.Error("the finished job was not looked up again on the next poll")
+		}
+	})
+
+	t.Run("an answer still applies while the job stays in the state it was asked about", func(t *testing.T) {
+		m := repoModelFrom(t, makeRepoModelForRender())
+		m.fetchReceived = true
+		m.prs = map[int]PRViewData{1: {Title: "One", CheckRuns: []ghclient.CheckRunInfo{
+			{Name: "build", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_1"},
+		}}}
+		m = apply(t, m, stale)
+		wantSteps(t, m, running, true, "for a job still running")
+	})
+}
+
+// finishedCheck is a job that has completed, for checks updates in tests.
+func finishedCheck(now time.Time) ghclient.CheckRunInfo {
+	return ghclient.CheckRunInfo{
+		Name: "build", WorkflowName: "CI", Status: "completed", Conclusion: "success",
+		CheckRunNodeID: "CR_1", StartedAt: ptrTime(now.Add(-2 * time.Minute)), CompletedAt: ptrTime(now),
+	}
+}
 
 // makeSteps builds steps named "<prefix> <n>", one per status given. A
 // completed step takes a second; a running one started a minute ago; one
@@ -503,8 +644,12 @@ func TestRepoStepsTargets(t *testing.T) {
 
 	// Running checks are asked about every time; finished ones once,
 	// whatever the answer was; the last one here has not been answered.
-	want := []string{"CR_running", "CR_unmarked", "CR_unloaded"}
-	if got := m.stepsTargets(); strings.Join(got, ",") != strings.Join(want, ",") {
+	var got []string
+	for _, target := range m.stepsTargets() {
+		got = append(got, target.nodeID+" ("+target.status+")")
+	}
+	want := []string{"CR_running (in_progress)", "CR_unmarked (completed)", "CR_unloaded (completed)"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("stepsTargets() = %v, want %v", got, want)
 	}
 }
@@ -598,7 +743,7 @@ func TestFinishedJobGetsItsFinalSteps(t *testing.T) {
 	if got := rm.prs[1].CheckRuns[0]; !got.StepsFetched && len(got.Steps) != len(running.Steps) {
 		t.Errorf("while the final steps are fetched: %d steps shown, want the %d of the last snapshot", len(got.Steps), len(running.Steps))
 	}
-	newModel, _ = rm.Update(RepoStepsUpdateMsg{Steps: map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}}})
+	newModel, _ = rm.Update(RepoStepsUpdateMsg{Steps: lookupAnswers("completed", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}})})
 	rm = repoModelFrom(t, newModel)
 	if got := rm.prs[1].CheckRuns[0]; !got.StepsFetched || len(got.Steps) != len(final) {
 		t.Errorf("after the lookup: %d steps, fetched %v; want the job's %d final steps", len(got.Steps), got.StepsFetched, len(final))
@@ -657,7 +802,7 @@ func TestRepoStepsUpdate(t *testing.T) {
 	}
 
 	newModel, cmd := m.Update(RepoStepsUpdateMsg{
-		Steps:              map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps, Omitted: 2}},
+		Steps:              lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps, Omitted: 2}}),
 		RateLimitRemaining: 3900,
 	})
 	rm := repoModelFrom(t, newModel)
@@ -687,7 +832,7 @@ func TestRepoStepsUpdate(t *testing.T) {
 			{Name: "lint", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_2", StartedAt: ptrTime(now)},
 		}}}
 		newModel, _ := m.Update(RepoStepsUpdateMsg{
-			Steps: map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps}},
+			Steps: lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps}}),
 			Err:   errors.New("failed to fetch steps for 1 of 4 requests"),
 		})
 		rm := repoModelFrom(t, newModel)
