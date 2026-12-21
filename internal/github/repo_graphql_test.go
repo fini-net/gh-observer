@@ -16,6 +16,7 @@ func makeRepoCheckRunNode(name, status, conclusion, workflowName, appName string
 	return repoContextNode{
 		Typename: "CheckRun",
 		CheckRunContext: struct {
+			ID          string `graphql:"id"`
 			Name        string
 			Summary     string
 			Status      string

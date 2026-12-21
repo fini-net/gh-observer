@@ -19,7 +19,14 @@ type scrollState struct {
 	width    int
 	height   int
 	pendingG bool
+	// hints are the key hints scrollHint leads with, most important first;
+	// nil selects defaultScrollHints. A mode with keys of its own (repo
+	// mode's steps toggle) supplies a list that mentions them.
+	hints []string
 }
+
+// defaultScrollHints are the hints shared by every mode.
+var defaultScrollHints = []string{"j/k scroll", "^f/^b page", "^d/^u half", "gg/G top/bottom", "q quit"}
 
 // newScrollState returns a scroll state with a viewport wired with vim-style
 // vertical scroll keys. Horizontal keys are disabled so left/right are inert.
@@ -117,7 +124,10 @@ func (s scrollState) scrollable() bool {
 // until the line fits the terminal so the ruler is never cut off.
 func (s scrollState) scrollHint() string {
 	ruler := fmt.Sprintf("  [%s]", s.scrollPosition())
-	hints := []string{"j/k scroll", "^f/^b page", "^d/^u half", "gg/G top/bottom", "q quit"}
+	hints := s.hints
+	if hints == nil {
+		hints = defaultScrollHints
+	}
 	for len(hints) > 0 && lipgloss.Width(strings.Join(hints, " • ")+ruler) > s.width {
 		hints = hints[:len(hints)-1]
 	}

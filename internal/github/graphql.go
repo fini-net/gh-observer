@@ -49,21 +49,41 @@ type Annotation struct {
 // rows must not participate in timing calculations: StartedAt is used only
 // to drive the in_progress runtime display while a review is pending, and
 // CompletedAt stays nil.
+//
+// Steps lists the job's workflow steps, when known (issue #651). The REST
+// jobs endpoint returns them with every job; for PR checks they arrive
+// separately from FetchRepoCheckRunSteps, keyed by CheckRunNodeID — the
+// GraphQL node ID of the check run, which the single-PR query does not
+// fetch and which stays empty there. Neither PR nor run mode reads Steps.
 type CheckRunInfo struct {
-	Name          string
-	WorkflowName  string
-	AppName       string
-	Summary       string
-	Status        string
-	Conclusion    string
-	StartedAt     *time.Time
-	CompletedAt   *time.Time
-	DetailsURL    string
-	Annotations   []Annotation
-	WorkflowRunID int64
-	WorkflowID    int64
-	Kind          string
-	ReviewState   string
+	Name           string
+	WorkflowName   string
+	AppName        string
+	Summary        string
+	Status         string
+	Conclusion     string
+	StartedAt      *time.Time
+	CompletedAt    *time.Time
+	DetailsURL     string
+	Annotations    []Annotation
+	WorkflowRunID  int64
+	WorkflowID     int64
+	Kind           string
+	ReviewState    string
+	CheckRunNodeID string
+	Steps          []StepInfo
+	// StepsOmitted counts earlier steps of the job that precede Steps
+	// because the GraphQL lookup (FetchRepoCheckRunSteps) asks for only
+	// the last maxStepsFetched of them; REST reports every step, so it is
+	// always zero on that path.
+	StepsOmitted int
+	// StepsFetched reports that the GraphQL steps lookup has answered for
+	// this check run. It lets repo mode tell a check that has been looked
+	// up and has no steps (a third-party app's) from one not looked up
+	// yet, so the former isn't asked for on every poll. Steps being empty
+	// can't say that on its own: a queued Actions job has none until it
+	// starts. Always false on the REST path, which needs no lookup.
+	StepsFetched bool
 }
 
 // contextNode represents a union type in the StatusCheckRollup
