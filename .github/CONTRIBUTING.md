@@ -77,24 +77,55 @@ runs tests automatically, but you can also run them directly:
 ```bash
 # Run all unit tests
 just test
-# Or
+# Or equivalently
 go test ./...
+
+# Run tests with a coverage profile and per-function summary
+just cover
 
 # Run a specific package
 go test ./internal/timing/...
 go test ./internal/github/...
 go test ./internal/tui/...
+go test ./internal/config/...
+go test ./internal/debug/...
 ```
 
-Tests also run automatically in CI on every push and pull request via the
-[`ci.yml`](.github/workflows/ci.yml) workflow. If CI tests fail on your PR,
-please address the failures before requesting review.
+Tests also run automatically in CI on every push to `main` and every pull
+request via the [`ci.yml`](workflows/ci.yml) workflow, which also uploads
+coverage to [Codecov](https://codecov.io/gh/fini-net/gh-observer). If CI
+tests fail on your PR, please address the failures before requesting review.
 
-Unit tests cover timing calculations, GitHub API parsing, TUI logic,
-configuration, and debug logging. When adding new functionality or changing
-existing behavior, add or update the corresponding test cases in the same
-package (e.g., changes to `internal/timing/calculator.go` should have tests
-in `internal/timing/calculator_test.go`).
+### What the tests cover
+
+Unit tests cover timing calculations (queue latency, runtime, duration
+formatting), GitHub API parsing (GraphQL check runs, REST workflow runs,
+history fetching, PR URL and Actions run URL parsing), TUI logic (display
+formatting, state updates, exit codes for both PR and run modes),
+configuration loading, and debug logging. When adding new functionality or
+changing existing behavior, add or update the corresponding test cases in the
+same package (e.g., changes to `internal/timing/calculator.go` should have
+tests in `internal/timing/calculator_test.go`).
+
+TUI rendering and live GitHub API interactions are tested manually by running
+`just build` and pointing the binary at a real PR or Actions run URL.
+
+## Building and running locally
+
+`just build` compiles the binary and installs your working copy as the
+`gh observer` extension, replacing any released version you had installed:
+
+```bash
+# Build the binary and install locally as gh extension
+just build
+
+# Run it on the current branch's PR
+gh observer
+```
+
+To go back to the released version afterward, run
+`gh extension remove observer` and then
+`gh extension install fini-net/gh-observer`.
 
 ## Contributing code
 
@@ -119,6 +150,31 @@ style guidance in Effective Go
 gofmt-clean; this is enforced automatically by golangci-lint in
 pre-commit and CI, along with a broader linter set. Shell scripts must
 pass shellcheck.
+
+## Architecture
+
+Built with:
+
+- [Bubbletea](https://github.com/charmbracelet/bubbletea) - TUI framework
+- [Bubbles](https://github.com/charmbracelet/bubbles) - TUI components (spinner, scrolling viewport)
+- [Lipgloss](https://github.com/charmbracelet/lipgloss) - Terminal styling
+- [go-github](https://github.com/google/go-github) - GitHub API client
+- [Viper](https://github.com/spf13/viper) - Configuration management
+
+The application has three execution modes: PR mode (watch a pull request's
+checks), run mode (watch a standalone Actions workflow run), and repo mode
+(`--repo`, which persistently watches all active workflows across a repo via
+a batched GraphQL query capped at the 10 most-recently-updated open PRs plus
+a REST fetch of standalone workflow runs, applying fade-out filtering to
+completed checks).
+
+Where to read more:
+
+- [`CLAUDE.md`](../CLAUDE.md) has detailed implementation notes.
+- The [linear walkthrough](../docs/linear-walkthrough.md) walks through the
+  code in order and explains why some of the design choices were made.
+- The [Design Documentation](../docs/DESIGN.md) describes all actors,
+  actions, and data flows within the system.
 
 ## Development process
 
