@@ -57,6 +57,12 @@ type RunModel struct {
 	// Feature flags
 	enableLinks bool
 
+	// showSteps is the steps toggle (issue #659): when on, each job's
+	// workflow steps render under it. The REST jobs response run mode
+	// already polls carries every job's steps, so unlike PR and repo mode
+	// the toggle costs no API requests.
+	showSteps bool
+
 	// Historical job averages (incrementally updated)
 	jobAverages             map[string]time.Duration
 	workflowAverages        map[int64]map[string]time.Duration
@@ -89,6 +95,9 @@ func NewRunModel(ctx context.Context, token, host, owner, repo string, runID int
 
 	client, _ := ghclient.NewClientFromToken(token, host)
 
+	scroll := newScrollState()
+	scroll.hints = stepsHints
+
 	return RunModel{
 		ctx:                     ctx,
 		token:                   token,
@@ -102,7 +111,7 @@ func NewRunModel(ctx context.Context, token, host, owner, repo string, runID int
 		lastUpdate:              time.Now(),
 		refreshInterval:         refreshInterval,
 		styles:                  styles,
-		scrollState:             newScrollState(),
+		scrollState:             scroll,
 		enableLinks:             enableLinks,
 		noAvg:                   noAvg,
 		jobAverages:             make(map[string]time.Duration),

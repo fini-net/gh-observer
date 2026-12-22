@@ -65,8 +65,8 @@ func TestStaleStepsAnswerIsIgnored(t *testing.T) {
 	now := time.Now()
 	running := makeSteps("running", "completed", "in_progress", "pending")
 	final := makeSteps("final", "completed", "completed", "completed")
-	stale := RepoStepsUpdateMsg{Steps: lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: running}})}
-	fresh := RepoStepsUpdateMsg{Steps: lookupAnswers("completed", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}})}
+	stale := StepsUpdateMsg{Steps: lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: running}})}
+	fresh := StepsUpdateMsg{Steps: lookupAnswers("completed", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}})}
 	finished := RepoChecksUpdateMsg{PRData: map[int]ghclient.PRCheckData{1: {Number: 1, Title: "One", CheckRuns: []ghclient.CheckRunInfo{finishedCheck(now)}}}}
 
 	// A running job whose steps were fetched, then a poll showing it has
@@ -131,7 +131,7 @@ func TestStaleStepsAnswerIsIgnored(t *testing.T) {
 	})
 
 	t.Run("a failed lookup for the finished job leaves it to be asked again", func(t *testing.T) {
-		m := apply(t, apply(t, started(t), stale), RepoStepsUpdateMsg{Err: errors.New("502 Bad Gateway")})
+		m := apply(t, apply(t, started(t), stale), StepsUpdateMsg{Err: errors.New("502 Bad Gateway")})
 		wantSteps(t, m, running, false, "after the failure")
 		if _, cmd := m.Update(finished); cmd == nil {
 			t.Error("the finished job was not looked up again on the next poll")
@@ -743,7 +743,7 @@ func TestFinishedJobGetsItsFinalSteps(t *testing.T) {
 	if got := rm.prs[1].CheckRuns[0]; !got.StepsFetched && len(got.Steps) != len(running.Steps) {
 		t.Errorf("while the final steps are fetched: %d steps shown, want the %d of the last snapshot", len(got.Steps), len(running.Steps))
 	}
-	newModel, _ = rm.Update(RepoStepsUpdateMsg{Steps: lookupAnswers("completed", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}})})
+	newModel, _ = rm.Update(StepsUpdateMsg{Steps: lookupAnswers("completed", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: final}})})
 	rm = repoModelFrom(t, newModel)
 	if got := rm.prs[1].CheckRuns[0]; !got.StepsFetched || len(got.Steps) != len(final) {
 		t.Errorf("after the lookup: %d steps, fetched %v; want the job's %d final steps", len(got.Steps), got.StepsFetched, len(final))
@@ -801,7 +801,7 @@ func TestRepoStepsUpdate(t *testing.T) {
 		}},
 	}
 
-	newModel, cmd := m.Update(RepoStepsUpdateMsg{
+	newModel, cmd := m.Update(StepsUpdateMsg{
 		Steps:              lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps, Omitted: 2}}),
 		RateLimitRemaining: 3900,
 	})
@@ -831,7 +831,7 @@ func TestRepoStepsUpdate(t *testing.T) {
 			{Name: "build", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_1", StartedAt: ptrTime(now)},
 			{Name: "lint", WorkflowName: "CI", Status: "in_progress", CheckRunNodeID: "CR_2", StartedAt: ptrTime(now)},
 		}}}
-		newModel, _ := m.Update(RepoStepsUpdateMsg{
+		newModel, _ := m.Update(StepsUpdateMsg{
 			Steps: lookupAnswers("in_progress", map[string]ghclient.CheckRunSteps{"CR_1": {Steps: steps}}),
 			Err:   errors.New("failed to fetch steps for 1 of 4 requests"),
 		})
@@ -849,7 +849,7 @@ func TestRepoStepsUpdate(t *testing.T) {
 	})
 
 	t.Run("a failed lookup keeps the steps on screen and reports the error", func(t *testing.T) {
-		newModel, _ := rm.Update(RepoStepsUpdateMsg{Err: errors.New("502 Bad Gateway")})
+		newModel, _ := rm.Update(StepsUpdateMsg{Err: errors.New("502 Bad Gateway")})
 		rm := repoModelFrom(t, newModel)
 		if len(rm.prs[1].CheckRuns[0].Steps) != len(steps) {
 			t.Error("a failed lookup should leave the steps already on screen in place")

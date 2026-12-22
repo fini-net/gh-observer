@@ -52,9 +52,9 @@ type Annotation struct {
 //
 // Steps lists the job's workflow steps, when known (issue #651). The REST
 // jobs endpoint returns them with every job; for PR checks they arrive
-// separately from FetchRepoCheckRunSteps, keyed by CheckRunNodeID — the
-// GraphQL node ID of the check run, which the single-PR query does not
-// fetch and which stays empty there. Neither PR nor run mode reads Steps.
+// separately from FetchCheckRunSteps, keyed by CheckRunNodeID — the
+// GraphQL node ID of the check run, which both the single-PR and the repo
+// queries fetch (issue #659). Steps only render while the `s` toggle is on.
 type CheckRunInfo struct {
 	Name           string
 	WorkflowName   string
@@ -73,12 +73,12 @@ type CheckRunInfo struct {
 	CheckRunNodeID string
 	Steps          []StepInfo
 	// StepsOmitted counts earlier steps of the job that precede Steps
-	// because the GraphQL lookup (FetchRepoCheckRunSteps) asks for only
+	// because the GraphQL lookup (FetchCheckRunSteps) asks for only
 	// the last maxStepsFetched of them; REST reports every step, so it is
 	// always zero on that path.
 	StepsOmitted int
 	// StepsFetched reports that the GraphQL steps lookup has answered for
-	// this check run. It lets repo mode tell a check that has been looked
+	// this check run. It lets PR and repo mode tell a check that has been looked
 	// up and has no steps (a third-party app's) from one not looked up
 	// yet, so the former isn't asked for on every poll. Steps being empty
 	// can't say that on its own: a queued Actions job has none until it
@@ -90,6 +90,11 @@ type CheckRunInfo struct {
 type contextNode struct {
 	Typename        string `graphql:"__typename"`
 	CheckRunContext struct {
+		// ID is the check run's GraphQL node ID, the handle
+		// FetchCheckRunSteps looks its steps up by when PR mode's steps
+		// toggle is on (issue #659). A scalar, so it costs nothing against
+		// the query's score.
+		ID          string `graphql:"id"`
 		Name        string
 		Summary     string
 		Status      string
@@ -245,6 +250,8 @@ func contextNodesToCheckRuns(nodes []contextNode) []CheckRunInfo {
 			Annotations:   annotations,
 			WorkflowRunID: workflowRunID,
 			WorkflowID:    workflowID,
+			// For the steps lookup (issue #659).
+			CheckRunNodeID: checkRun.ID,
 		})
 	}
 

@@ -87,6 +87,12 @@ func (m RunModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit
+		case "s":
+			// The steps toggle (issue #659). Handled here, above the scroll
+			// keymap, so the key is consumed rather than passed down. No
+			// fetch: the jobs already polled carry their steps.
+			m.showSteps = !m.showSteps
+			return m, nil
 		}
 		return m, m.handleKey(msg)
 

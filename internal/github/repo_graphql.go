@@ -45,13 +45,13 @@ type PRCheckData struct {
 // Steps are left out for the same reason (issue #651): with a steps
 // connection under every context this query returned 502 Bad Gateway on
 // grafana/grafana even at five steps a check run, while the same steps cost
-// one rate-limit point fetched separately (FetchRepoCheckRunSteps). Each
+// one rate-limit point fetched separately (FetchCheckRunSteps). Each
 // CheckRun does carry its node ID, a scalar, so that lookup can target it.
 type repoContextNode struct {
 	Typename        string `graphql:"__typename"`
 	CheckRunContext struct {
 		// ID is the check run's GraphQL node ID, the handle
-		// FetchRepoCheckRunSteps looks its steps up by (issue #651). A
+		// FetchCheckRunSteps looks its steps up by (issue #651). A
 		// scalar, so it costs nothing against the query's score.
 		ID          string `graphql:"id"`
 		Name        string

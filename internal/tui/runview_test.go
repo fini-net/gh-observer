@@ -532,12 +532,12 @@ func TestRunViewView(t *testing.T) {
 	t.Run("quitting hides quit hint", func(t *testing.T) {
 		m := makeRunModelForRender()
 		m.jobs = []ghclient.WorkflowJobInfo{{Name: "build", Status: "in_progress"}}
-		if got := stripANSI(m.View().Content); !strings.Contains(got, "Press q to quit") {
+		if got := stripANSI(m.View().Content); !strings.Contains(got, "q to quit") {
 			t.Errorf("quit hint missing while running, got:\n%s", got)
 		}
 
 		m.quitting = true
-		if got := stripANSI(m.View().Content); strings.Contains(got, "Press q to quit") {
+		if got := stripANSI(m.View().Content); strings.Contains(got, "q to quit") {
 			t.Errorf("quit hint should hide when quitting, got:\n%s", got)
 		}
 	})

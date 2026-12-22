@@ -127,9 +127,21 @@ func (m Model) renderBody() string {
 	b.WriteString(m.styles.Header.Render(fmt.Sprintf("%s   %s  %s  %s\n", headerQueue, headerName, headerDuration, headerAvg)))
 	b.WriteString("\n")
 
+	// Steps (issue #659) line up under the check names, past the queue
+	// column and the icon, the same place failure summaries go.
+	var stepWidths stepColumnWidths
+	var stepsIndent string
+	if m.showSteps {
+		stepWidths = calculateStepColumnWidths(m.checkRuns)
+		stepsIndent = strings.Repeat(" ", widths.QueueWidth+3)
+	}
+
 	for _, check := range m.checkRuns {
 		checkLine := m.renderCheckRun(check, widths)
 		b.WriteString(checkLine)
+		if m.showSteps {
+			b.WriteString(renderSteps(m.styles, check.Steps, check.StepsOmitted, stepsIndent, stepWidths))
+		}
 
 		// Render the summary line for failed checks. (Synthetic Copilot
 		// review rows never appear in m.checkRuns — they are rendered at the
@@ -242,9 +254,18 @@ func (m Model) renderFooter() string {
 
 	b.WriteString("\n")
 
+	// A failed steps lookup is non-fatal and shown here, not in place of
+	// the screen, so the checks above stay visible (issue #659).
+	if m.stepsErr != nil {
+		errText := truncateFetchError(m.stepsErr.Error(), 70)
+		age := timing.FormatDuration(time.Since(m.stepsErrAt))
+		b.WriteString(m.styles.Failure.Render(fmt.Sprintf("  [Steps fetch error: %s — %s ago]", errText, age)))
+		b.WriteString("\n")
+	}
+
 	if !m.quitting {
 		if m.scrollable() {
-			// The extra blank matches the "\nPress q to quit" variant's row
+			// The extra blank matches the plain quit-hint variant's row
 			// count so the footer height — and therefore the viewport size
 			// computed in syncViewport — is stable across the scroll-state
 			// boundary instead of oscillating when content is right at it.
@@ -252,7 +273,7 @@ func (m Model) renderFooter() string {
 			b.WriteString(m.scrollHint())
 			b.WriteString("\n")
 		} else {
-			b.WriteString("\nPress q to quit\n")
+			b.WriteString("\n" + stepsQuitHint(m.showSteps) + "\n")
 		}
 	}
 

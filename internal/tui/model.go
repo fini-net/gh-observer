@@ -58,6 +58,22 @@ type Model struct {
 	// Feature flags
 	enableLinks bool
 
+	// showSteps is the steps toggle (issue #659): when on, each check's
+	// workflow steps render under it, looked up by node ID after every
+	// checks poll. Off by default, so API usage and the view are unchanged
+	// until the user presses `s`.
+	showSteps bool
+	// stepsLookupsInFlight counts steps lookups sent and not yet answered.
+	// Auto-quit waits for it to reach zero so the final frame (reprinted
+	// into scrollback) shows each job's finished steps, not a moment-old
+	// snapshot of them.
+	stepsLookupsInFlight int
+	// stepsErr is the last steps lookup's error, shown in the footer
+	// rather than replacing the screen the way m.err does: steps are
+	// extra detail, and the checks above them are still good.
+	stepsErr   error
+	stepsErrAt time.Time
+
 	// Historical job averages (incrementally updated as new workflows appear)
 	jobAverages             map[string]time.Duration
 	workflowAverages        map[int64]map[string]time.Duration
@@ -146,6 +162,9 @@ type Model struct {
 func NewModel(ctx context.Context, token, host, owner, repo string, prNumber int, refreshInterval time.Duration, styles Styles, enableLinks bool, noAvg bool, presumedAverages map[string]time.Duration, waitForCopilot bool, copilotMaxWait, copilotPollInterval, copilotInitialDelay time.Duration) Model {
 	s := spinner.New(spinner.WithSpinner(spinner.Dot))
 
+	scroll := newScrollState()
+	scroll.hints = stepsHints
+
 	return Model{
 		ctx:                     ctx,
 		token:                   token,
@@ -158,7 +177,7 @@ func NewModel(ctx context.Context, token, host, owner, repo string, prNumber int
 		lastUpdate:              time.Now(),
 		refreshInterval:         refreshInterval,
 		styles:                  styles,
-		scrollState:             newScrollState(),
+		scrollState:             scroll,
 		enableLinks:             enableLinks,
 		noAvg:                   noAvg,
 		jobAverages:             make(map[string]time.Duration),

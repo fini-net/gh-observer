@@ -108,11 +108,8 @@ func NewRepoModel(
 ) RepoModel {
 	s := spinner.New(spinner.WithSpinner(spinner.Dot))
 
-	// The scroll hint leads with the scroll keys, then the steps toggle
-	// (issue #651), since those are the keys beyond quitting that repo
-	// mode has.
 	scroll := newScrollState()
-	scroll.hints = []string{"j/k scroll", "s steps", "^f/^b page", "^d/^u half", "gg/G top/bottom", "q quit"}
+	scroll.hints = stepsHints
 
 	return RepoModel{
 		ctx:             ctx,

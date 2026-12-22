@@ -166,7 +166,7 @@ func TestPRViewScrolling(t *testing.T) {
 
 	t.Run("non-overflowing view keeps plain hint", func(t *testing.T) {
 		out := stripANSI(makePRScrollModel(t, 1).View().Content)
-		if !strings.Contains(out, "Press q to quit") {
+		if !strings.Contains(out, "q to quit") {
 			t.Errorf("hint missing, got:\n%s", out)
 		}
 		if strings.Contains(out, "j/k scroll") {
@@ -267,7 +267,7 @@ func TestPRViewScrollingStartupPhase(t *testing.T) {
 	if !strings.Contains(out, "Startup Phase") {
 		t.Errorf("view missing startup text, got:\n%s", out)
 	}
-	if strings.Contains(out, "Press q to quit") {
+	if strings.Contains(out, "q to quit") {
 		t.Errorf("startup-phase footer should be empty, got:\n%s", out)
 	}
 }
