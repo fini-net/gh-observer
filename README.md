@@ -198,6 +198,9 @@ gh extension install fini-net/gh-observer --pin v1.0.0
 
 ### Or install via Homebrew
 
+<details>
+<summary>Homebrew install, tap trust prompt, and caveats</summary>
+
 If you use [Homebrew](https://brew.sh), a cask in the
 [chicks-net tap](https://github.com/chicks-net/homebrew-chicks) runs the
 `gh` extension install for you and lets `brew` keep track of it:
@@ -238,6 +241,8 @@ If `gh observer` is already installed from somewhere else, such as a local
 build, remove it first with `gh extension remove observer`. Two extensions
 cannot provide the same command, so the install stops otherwise.
 
+</details>
+
 ### Or install via go install
 
 If you prefer installing via Go:
@@ -257,6 +262,9 @@ just build
 ```
 
 ## Upgrading
+
+<details>
+<summary>Upgrade commands for each install method</summary>
 
 How you upgrade depends on how you installed gh-observer:
 
@@ -295,6 +303,8 @@ git pull
 just build
 ```
 
+</details>
+
 ## Usage
 
 ### Auto-detect PR from current branch
@@ -324,6 +334,9 @@ This works for any GitHub PR URL and is useful for:
 - Following CI status on projects you don't have cloned locally
 
 ### GitHub Enterprise support
+
+<details>
+<summary>Enterprise hosts, authentication caveats, and API endpoint overrides</summary>
 
 GitHub Enterprise URLs work with any hostname (issue #479):
 
@@ -379,6 +392,8 @@ bearer token rides every request to the override targets. Invalid values
 are ignored with a debug log (`--debug`), and the public host is never
 redirected. Hostnames with ports are not supported in arguments, though
 the override URLs may carry one (tests rely on that).
+
+</details>
 
 ### Watch an Actions workflow run
 
@@ -478,6 +493,9 @@ commits alike — see [Show the steps within each job](#show-the-steps-within-ea
 
 ### Show the steps within each job
 
+<details>
+<summary>What the s toggle shows and what it costs</summary>
+
 Sometimes "it's running" isn't enough, and you want to know whether that
 four-minute job is stuck on `npm ci` again or is finally in the tests. Press
 `s` in any of the three interactive modes to list the steps under each job:
@@ -514,6 +532,8 @@ lookup before exiting, so the summary left in your scrollback shows each
 job's final steps rather than a snapshot from a few seconds earlier. A
 failed steps lookup doesn't replace the screen; it shows up as a red line
 in the footer and the next poll tries again.
+
+</details>
 
 ### Scroll through long output
 
