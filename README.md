@@ -788,6 +788,10 @@ Built with:
 - [go-github](https://github.com/google/go-github) - GitHub API client
 - [Viper](https://github.com/spf13/viper) - Configuration management
 
+gh-observer is listed among the Charm-powered
+[Development Tools in charm-in-the-wild](https://github.com/charm-and-friends/charm-in-the-wild#development-tools),
+the community roundup of apps built with Charm libraries.
+
 The application has three execution modes: PR mode (watch a pull request's
 checks), run mode (watch a standalone Actions workflow run), and repo mode
 (`--repo`, which persistently watches all active workflows across a repo via
