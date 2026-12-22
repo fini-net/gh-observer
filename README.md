@@ -31,6 +31,52 @@ running, doesn't handle the 30-90s startup delay well, and doesn't show queue
 latency. This creates anxiety when watching CI runs - "is it stuck or just
 slow?"
 
+### How is this different from gh-dash?
+
+[gh-dash](https://github.com/dlvhdr/gh-dash) is a dashboard for your GitHub
+work: a configurable view of pull requests, issues, and notifications across
+all your repositories, where you can review, diff, approve, and merge.
+gh-observer does one thing: it watches the checks of a single pull request, a
+single Actions run, or everything active in one repository, and shows how long
+each job has been running, how long it waited in GitHub's queue, and how that
+compares to its recent history. Use gh-dash when the question is "what needs
+my attention across my projects?" and gh-observer when it's "is this job stuck
+or just slow?"
+
+The two work well together. gh-dash can launch gh-observer on the pull request
+under the cursor with a custom keybinding:
+
+```yaml
+keybindings:
+  prs:
+    - key: O
+      name: gh observer
+      command: gh observer https://github.com/{{.RepoName}}/pull/{{.PrNumber}}
+```
+
+<details>
+<summary>Side-by-side comparison</summary>
+
+| Capability | gh-dash | gh-observer |
+| --- | --- | --- |
+| What it is | Dashboard of PRs, issues, and notifications across repos | Watcher for the checks of one PR, one Actions run, or a repo's active runs |
+| Per-check status | ✓ | ✓ |
+| Elapsed time and final duration | — | ✓ |
+| Queue latency | — | ✓ |
+| Historical averages and expected finish time | — | ✓ |
+| Inline failure annotations | — | ✓ |
+| Before checks have started | Pending count, including required checks that haven't reported | Elapsed-time message ("GitHub typically takes 30-90s to queue jobs") |
+| When everything finishes | Desktop notification (`w`) | Quits and returns an exit code (PR and run modes) |
+| Scriptable (piped or CI) | — (needs a TTY) | ✓ |
+| Actions runs with no PR | — | ✓ |
+| Review and merge actions (diff, approve, comment, checkout, merge, …) | ✓ | — |
+| Approve workflows awaiting approval | ✓ (`V`) | — |
+| Refresh | Timer (30 minutes by default) or `r` | Every 5s (configurable) |
+
+Based on gh-dash v4.28.0 (December 2026).
+
+</details>
+
 ## Features
 
 - ⏱️ **Runtime metrics** - Shows elapsed time: `3m 52s` tells you exactly how
