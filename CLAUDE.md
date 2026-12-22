@@ -45,6 +45,8 @@ CI (`ci.yml`) also uploads the coverage profile to [codecov.io/gh/fini-net/gh-ob
 
 Pre-commit hooks via `.pre-commit-config.yaml`: `golangci-lint`, `shellcheck`, `gitleaks`, standard hooks. CI also runs `zizmor` (GHA security linting, config in `.github/zizmor.yml`).
 
+**Super-Linter failures are intentional — leave them alone.** `.github/workflows/super-linter.yml` posts one `--> Linted: <LANGUAGE>` commit status per linter, and several of them (currently BASH, BASH_EXEC, NATURAL_LANGUAGE, and SPELL_CODESPELL) fail on every PR and on `main` on purpose. They give gh-observer a reliable source of red, non-blocking checks to display while dogfooding it on its own PRs (and they feed the `descriptions2` README GIF). The `super-linter` job itself still succeeds. When reviewing a PR's checks, treat these statuses as expected: don't report them as problems, don't investigate their logs, don't "fix" the files they flag, and don't file issues to clean them up. Only a failure of the `super-linter` job itself, or a new linter status turning red, is worth mentioning.
+
 ## Architecture
 
 ### High-level structure
