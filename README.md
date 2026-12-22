@@ -194,6 +194,48 @@ This installs a precompiled binary for your platform - no Go toolchain required.
 gh extension install fini-net/gh-observer --pin v1.0.0
 ```
 
+### Or install via Homebrew
+
+If you use [Homebrew](https://brew.sh), a cask in the
+[chicks-net tap](https://github.com/chicks-net/homebrew-chicks) runs the
+`gh` extension install for you and lets `brew` keep track of it:
+
+```bash
+brew install chicks-net/chicks/gh-observer
+```
+
+It installs the `gh` CLI as a dependency and gives you the same `gh observer`
+command, so pick whichever install method you prefer. The cask installs
+whatever `gh extension install` ships that day, so `brew upgrade gh-observer`
+and `gh extension upgrade observer` both bring the latest release, and
+`brew uninstall gh-observer` removes the extension.
+
+Homebrew 6 and later ask before it loads anything from a tap that is not one of
+its own. Installing by the full name is enough: it prompts once, and answering
+`y` trusts this cask alone:
+
+```ShellOutput
+$ brew install chicks-net/chicks/gh-observer
+Homebrew will trust and load this cask.
+  chicks-net/chicks/gh-observer
+==> Do you want to proceed with the trust change? [y/n]
+```
+
+To skip the prompt, trust the whole tap first. That allows Homebrew to run code
+from every formula and cask there, now and later:
+
+```bash
+brew trust --tap chicks-net/chicks
+```
+
+Homebrew also prints a deprecation warning saying that the cask's
+`postflight` hook is outdated. It is harmless; the tap follows it as
+[chicks-net/homebrew-chicks#77](https://github.com/chicks-net/homebrew-chicks/issues/77).
+
+If `gh observer` is already installed from somewhere else, such as a local
+build, remove it first with `gh extension remove observer`. Two extensions
+cannot provide the same command, so the install stops otherwise.
+
 ### Or install via go install
 
 If you prefer installing via Go:
@@ -222,6 +264,9 @@ gh extension upgrade observer
 
 # To upgrade all your gh extensions at once
 gh extension upgrade --all
+
+# If installed with Homebrew, which upgrades the gh extension
+brew upgrade gh-observer
 
 # If installed via go install
 go install github.com/fini-net/gh-observer/v4@latest
