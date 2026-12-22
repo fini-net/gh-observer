@@ -109,6 +109,17 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit
+		case "s":
+			// The steps toggle (issue #659). Handled here, above the scroll
+			// keymap, so the key is consumed rather than passed down.
+			m.showSteps = !m.showSteps
+			if m.showSteps && !m.inRateLimitBackoff() {
+				// Show steps as soon as they can be fetched rather than
+				// after the next poll. Skipped while backing off: a lookup
+				// now would spend quota the backoff is saving.
+				return m, m.fetchStepsCmd()
+			}
+			return m, nil
 		}
 		return m, m.handleKey(msg)
 
@@ -157,7 +168,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Check rate limit before polling. Gate on fetchReceived so the
 		// zero-value rateLimitRemaining (0) before the first successful
 		// response doesn't suppress the fetch that would clear that state.
-		if m.fetchReceived && m.rateLimitRemaining < rateBackoffThreshold {
+		if m.inRateLimitBackoff() {
 			debug.Log("rate limit backoff", "remaining", m.rateLimitRemaining, "threshold", rateBackoffThreshold)
 			// Back off if rate limited
 			return m, tick(m.refreshInterval * 3)
@@ -260,6 +271,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ChecksUpdateMsg:
 		return m.handleChecksUpdate(msg)
 
+	case StepsUpdateMsg:
+		return m.handleStepsUpdate(msg)
+
 	case CopilotReviewMsg:
 		return m.handleCopilotReview(msg)
 
@@ -292,7 +306,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if allChecksComplete(m.checkRuns) && canTrustCompletion(&m) {
 				m.exitCode = determineExitCode(m.checkRuns, m.copilotState, m.waitForCopilot)
 				m.checksComplete = true
-				if !m.avgFetchPending && len(m.pendingWorkflowFetch) == 0 {
+				if m.fetchesSettled() {
 					m.quitting = true
 					return m, tea.Quit
 				}
@@ -345,7 +359,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			// If checks already finished while we were fetching, and no pending fetches, quit now
-			if m.checksComplete && len(m.pendingWorkflowFetch) == 0 {
+			if m.checksComplete && len(m.pendingWorkflowFetch) == 0 && m.stepsLookupsInFlight == 0 {
 				m.quitting = true
 				return m, tea.Quit
 			}
@@ -353,7 +367,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Error case: check if we should quit
-		if m.checksComplete && len(m.pendingWorkflowFetch) == 0 {
+		if m.checksComplete && len(m.pendingWorkflowFetch) == 0 && m.stepsLookupsInFlight == 0 {
 			m.quitting = true
 			return m, tea.Quit
 		}
@@ -400,7 +414,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Err == nil {
 				m.avgFetchErr = nil
 			}
-			if m.checksComplete {
+			if m.checksComplete && m.stepsLookupsInFlight == 0 {
 				m.quitting = true
 				return m, tea.Quit
 			}
@@ -477,7 +491,13 @@ func (m *Model) handleChecksUpdate(msg ChecksUpdateMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Steps are looked up apart from the checks query, so what is known
+	// about them is carried over from the checks this update replaces
+	// (issue #659).
+	held := make(map[string]ghclient.CheckRunInfo)
+	collectHeldSteps(held, m.checkRuns)
 	m.checkRuns = msg.CheckRuns
+	carryOverSteps(m.checkRuns, held)
 	// Inject presumed historical durations for external GitHub App checks
 	// (e.g. DCO) that have no Actions workflow run to fetch history for.
 	// This is idempotent — it only writes when the job name is absent from
@@ -612,10 +632,17 @@ func (m *Model) handleChecksUpdate(msg ChecksUpdateMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// With steps showing, each refresh of the checks is followed by a
+	// lookup of the steps they lack. Sent before the completion check
+	// below, so the last poll's lookup holds the quit until it answers.
+	if cmd := m.fetchStepsCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+
 	if allChecksComplete(m.checkRuns) && canTrustCompletion(m) && copilotGateSatisfied(m) {
 		m.exitCode = determineExitCode(m.checkRuns, m.copilotState, m.waitForCopilot)
 		m.checksComplete = true
-		if !m.avgFetchPending && len(m.pendingWorkflowFetch) == 0 {
+		if m.fetchesSettled() {
 			m.quitting = true
 			cmds = append(cmds, tea.Quit)
 		}
@@ -623,6 +650,69 @@ func (m *Model) handleChecksUpdate(msg ChecksUpdateMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, tea.Batch(cmds...)
+}
+
+// inRateLimitBackoff reports whether polling is slowed because the rate
+// limit remaining is critically low. Gated on fetchReceived so the
+// zero-value rateLimitRemaining (0) before the first successful response
+// doesn't suppress the fetch that would clear that state.
+func (m *Model) inRateLimitBackoff() bool {
+	return m.fetchReceived && m.rateLimitRemaining < rateBackoffThreshold
+}
+
+// fetchesSettled reports that no history or steps fetch is outstanding,
+// so a model whose checks are complete may quit.
+func (m *Model) fetchesSettled() bool {
+	return !m.avgFetchPending && len(m.pendingWorkflowFetch) == 0 && m.stepsLookupsInFlight == 0
+}
+
+// fetchStepsCmd returns a lookup of the steps the view is missing and
+// counts it as in flight, or returns nil when steps are hidden or nothing
+// lacks them (issue #659).
+func (m *Model) fetchStepsCmd() tea.Cmd {
+	if !m.showSteps {
+		return nil
+	}
+	targets := appendStepsTargets(nil, m.checkRuns)
+	if len(targets) == 0 {
+		return nil
+	}
+	m.stepsLookupsInFlight++
+	return fetchSteps(m.ctx, m.token, m.host, targets)
+}
+
+// handleStepsUpdate stores the steps a lookup found (see applyStepsAnswers)
+// and, once the last outstanding lookup has answered, finishes a quit that
+// the checks completing was holding for it.
+//
+// A failed lookup is non-fatal. What the requests that succeeded found is
+// still applied, the checks whose request failed are left for the next
+// poll's lookup, and the error is shown in the footer.
+func (m *Model) handleStepsUpdate(msg StepsUpdateMsg) (tea.Model, tea.Cmd) {
+	if m.stepsLookupsInFlight > 0 {
+		m.stepsLookupsInFlight--
+	}
+	if msg.RateLimitRemaining < m.rateLimitRemaining {
+		m.rateLimitRemaining = msg.RateLimitRemaining
+	}
+
+	applyStepsAnswers(m.checkRuns, msg.Steps)
+
+	if msg.Err != nil {
+		m.stepsErr = msg.Err
+		m.stepsErrAt = time.Now()
+		debug.Log("steps fetch error", "err", msg.Err, "check_runs_found", len(msg.Steps))
+	} else {
+		m.stepsErr = nil
+		m.stepsErrAt = time.Time{}
+		debug.Log("steps update", "check_runs", len(msg.Steps), "rate_limit_remaining", msg.RateLimitRemaining)
+	}
+
+	if m.checksComplete && m.fetchesSettled() {
+		m.quitting = true
+		return m, tea.Quit
+	}
+	return m, nil
 }
 
 // copilotGateSatisfied returns true when the Copilot review is not blocking
@@ -738,7 +828,7 @@ func (m *Model) handleCopilotReview(msg CopilotReviewMsg) (tea.Model, tea.Cmd) {
 	debug.Log("copilot review complete", "state", msg.State, "stale", msg.Stale)
 
 	// If checks are already done and averages fetched, quit now.
-	if m.checksComplete && !m.avgFetchPending && len(m.pendingWorkflowFetch) == 0 {
+	if m.checksComplete && m.fetchesSettled() {
 		m.exitCode = determineExitCode(m.checkRuns, m.copilotState, m.waitForCopilot)
 		m.quitting = true
 		return m, tea.Quit

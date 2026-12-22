@@ -101,6 +101,8 @@ Based on gh-dash v4.28.0 (December 2026).
   once fetched, running jobs also sort by expected finish instead of elapsed
   time, so the jobs due to finish first float to the top and stay put while
   they run (until then, or with `--quick`, rows sort by elapsed time)
+- 👣 **Workflow steps** - Press `s` in any interactive mode to see which step
+  each job is on and how long each step took
 - ⚡ **`--quick` mode** - Skip the historical averages fetch when you just want
   a fast snapshot
 - ✅ **CI-friendly** - Returns exit codes (0=success, 1=failure) for script
@@ -131,7 +133,7 @@ Startup   Workflow/Job                                Duration   Avg
   15s ✓ Lint GitHub Actions workflows / actionlint      8s        9s
   39s ✓ Checkov                                         2s        2s
 
-Press q to quit
+Press s to show steps, q to quit
 ```
 
 ## Example Animations
@@ -404,7 +406,7 @@ Updated 5s ago  •  Pushed 2m ago
 ◐ CI / lint                                        45s        --
 ✗ CI / deploy                                    2m 10s    1m 50s
 
-Press q to quit
+Press s to show steps, q to quit
 ```
 
 The header shows the repo name, the run's display title, and how long ago
@@ -475,29 +477,79 @@ Gateway Timeout) do not replace the screen: the last good state stays
 visible with a red error line so polling can self-heal.
 
 Press `s` to list the steps within each job, under the jobs of PR groups and
-commits alike: which step a job has reached, how long each step took or has
-been running, and which steps are still waiting. A job with more than 30
-steps shows the step in progress and the steps after it, leaving out its
-earliest finished steps and noting how many. Checks that have no steps
-(third-party apps, commit statuses) look the same either way. Steps are
-hidden by default; with them showing, each refresh of the PR checks is
-followed by one extra API request for every fifty checks whose steps
-still need looking up: those running, and finished ones the first time.
+commits alike — see [Show the steps within each job](#show-the-steps-within-each-job).
+
+### Show the steps within each job
+
+Sometimes "it's running" isn't enough, and you want to know whether that
+four-minute job is stuck on `npm ci` again or is finally in the tests. Press
+`s` in any of the three interactive modes to list the steps under each job:
+which step a job has reached, how long each step took or has been running,
+and which steps are still waiting. Press `s` again to hide them.
+
+```ShellOutput
+  15s ◐ CI / test                                    1m 12s    1m 25s
+        ✓ Set up job                        1s
+        ✓ Run actions/checkout@v4           2s
+        ✓ Run actions/setup-go@v5           9s
+        ◐ Run go test ./...             1m 00s
+        · Post Run actions/checkout@v4
+        · Complete job
+  15s ✓ DCO                                              2s        2s
+```
+
+A job with more than 30 steps shows the step in progress and the steps
+after it, leaving out its earliest finished steps and noting how many.
+Checks that have no steps (third-party apps like DCO, commit statuses, the
+Copilot review row) look the same either way.
+
+Steps are hidden by default because they aren't free in every mode:
+
+- **Run mode** gets them for nothing — the jobs it already polls carry
+  their steps, so toggling costs no extra API requests.
+- **PR mode and repo mode** look PR checks' steps up separately: with steps
+  showing, each refresh of the checks is followed by one extra GraphQL
+  request for every fifty checks whose steps still need looking up (those
+  running, and finished ones the first time).
+
+When PR mode finishes on its own with steps showing, it waits for that last
+lookup before exiting, so the summary left in your scrollback shows each
+job's final steps rather than a snapshot from a few seconds earlier. A
+failed steps lookup doesn't replace the screen; it shows up as a red line
+in the footer and the next poll tries again.
 
 ### Scroll through long output
 
 All three interactive modes pin the header to the top of the screen and the
 footer to the bottom. When the content between them doesn't fit — a PR with
 many check runs (failure summaries and error annotations add several lines
-per failed check), a run with a large job matrix, or a repo dashboard with
-many PR and branch groups — it scrolls: `j`/`k` (or arrows) by line,
-`ctrl+f`/`ctrl+b` (or `f`/`b`, `pgdown`/`pgup`, and `space` for down) by
-page, `ctrl+d`/`ctrl+u` (or `d`/`u`) by half page, and `gg`/`G` (or
-`home`/`end`) to the top or bottom. While the content overflows, the footer
-swaps its plain "Press q to quit" for a vim-style `Top`/`Bot`/percentage
-position plus as many key hints as fit the terminal width. `q`/`ctrl+c`
-still quit, and when PR or run mode finishes on its own, the completed
-summary lands in scrollback in full rather than just the visible window.
+per failed check), a run with a large job matrix, a repo dashboard with many
+PR and branch groups, or any of those with steps showing — it scrolls with
+vim-style keys (see the [keyboard reference](#keyboard-reference)). While the
+content overflows, the footer swaps its plain quit hint for a vim-style
+`Top`/`Bot`/percentage position plus as many key hints as fit the terminal
+width. When PR or run mode finishes on its own, the completed summary lands
+in scrollback in full rather than just the visible window.
+
+### Keyboard reference
+
+Every key works in all three interactive modes (PR, run, and `--repo`).
+Snapshot mode (piped output or CI) has no keyboard and ignores all of this.
+
+| Key(s)                                            | Action                                                                |
+| ------------------------------------------------- | --------------------------------------------------------------------- |
+| `q`, `ctrl+c`                                     | Quit                                                                  |
+| `s`                                               | Show or hide the [steps in each job](#show-the-steps-within-each-job) |
+| `j` / `k`, `↓` / `↑`                              | Scroll down / up one line                                             |
+| `ctrl+f` / `ctrl+b`, `f` / `b`, `pgdown` / `pgup` | Scroll down / up one page                                             |
+| `space`                                           | Scroll down one page                                                  |
+| `ctrl+d` / `ctrl+u`, `d` / `u`                    | Scroll down / up half a page                                          |
+| `G` / `gg`, `end` / `home`                        | Jump to the bottom / top                                              |
+
+The scroll keys only do anything once the content is taller than the
+terminal; until then the footer just says `Press s to show steps, q to quit`.
+PR and run mode also quit by themselves once every check has finished, and
+`--repo` keeps running until you press `q`.
 
 ### Skip historical averages for a faster snapshot
 

@@ -10,6 +10,7 @@ import (
 )
 
 type checkRunContextFields struct {
+	ID          string
 	Name        string
 	Summary     string
 	Status      string
@@ -71,6 +72,7 @@ func makeCheckRunNode(f checkRunContextFields) contextNode {
 	return contextNode{
 		Typename: "CheckRun",
 		CheckRunContext: struct {
+			ID          string `graphql:"id"`
 			Name        string
 			Summary     string
 			Status      string
@@ -105,6 +107,7 @@ func makeCheckRunNode(f checkRunContextFields) contextNode {
 				}
 			}
 		}{
+			ID:          f.ID,
 			Name:        f.Name,
 			Summary:     f.Summary,
 			Status:      f.Status,
@@ -556,6 +559,7 @@ func TestContextNodesToCheckRuns_CheckRunFields(t *testing.T) {
 
 	nodes := []contextNode{
 		makeCheckRunNode(checkRunContextFields{
+			ID:            "CR_kwDOnode42",
 			Name:          "build / compile",
 			Summary:       "Build passed",
 			Status:        "completed",
@@ -605,6 +609,10 @@ func TestContextNodesToCheckRuns_CheckRunFields(t *testing.T) {
 	}
 	if cr.WorkflowID != 7 {
 		t.Errorf("WorkflowID = %d, want %d", cr.WorkflowID, 7)
+	}
+	// The node ID is what PR mode's steps lookup targets (issue #659).
+	if cr.CheckRunNodeID != "CR_kwDOnode42" {
+		t.Errorf("CheckRunNodeID = %q, want %q", cr.CheckRunNodeID, "CR_kwDOnode42")
 	}
 }
 

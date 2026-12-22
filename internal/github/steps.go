@@ -63,9 +63,9 @@ const (
 	maxStepsFetched = 100
 )
 
-// FetchRepoCheckRunSteps looks up the workflow steps of check runs by their
-// GraphQL node IDs (CheckRunInfo.CheckRunNodeID), for repo mode's steps
-// toggle (issue #651). It returns what was found for each ID asked about
+// FetchCheckRunSteps looks up the workflow steps of check runs by their
+// GraphQL node IDs (CheckRunInfo.CheckRunNodeID), for PR and repo mode's steps
+// toggle (issues #651, #659). It returns what was found for each ID asked about
 // — a check run with no steps (a third-party app's) maps to an empty entry
 // — the lowest rate-limit remaining seen, and an error if any request
 // failed, along with whatever the other requests found; the rate limit is
@@ -80,7 +80,7 @@ const (
 // steps inline that query returned 502 Bad Gateway on a busy repo (see the
 // comment on repoContextNode for the same story with annotations), while
 // the same steps cost one point when asked for this way.
-func FetchRepoCheckRunSteps(ctx context.Context, token, host string, nodeIDs []string) (map[string]CheckRunSteps, int, error) {
+func FetchCheckRunSteps(ctx context.Context, token, host string, nodeIDs []string) (map[string]CheckRunSteps, int, error) {
 	client := newAuthenticatedHTTPClient(ctx, token)
 	return fetchCheckRunSteps(ctx, client, graphQLEndpointForHost(host), nodeIDs)
 }
@@ -94,7 +94,7 @@ func graphQLEndpointForHost(host string) string {
 	return defaultGraphQLURL
 }
 
-// fetchCheckRunSteps is FetchRepoCheckRunSteps against an explicit endpoint
+// fetchCheckRunSteps is FetchCheckRunSteps against an explicit endpoint
 // and client, so tests can point it at a local server.
 func fetchCheckRunSteps(ctx context.Context, client *http.Client, endpoint string, nodeIDs []string) (map[string]CheckRunSteps, int, error) {
 	found := make(map[string]CheckRunSteps)

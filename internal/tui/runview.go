@@ -105,9 +105,21 @@ func (m RunModel) renderBody() string {
 	b.WriteString(m.styles.Header.Render(fmt.Sprintf("  %s  %s  %s\n", headerName, headerDuration, headerAvg)))
 	b.WriteString("\n")
 
+	// Steps (issue #659) line up under the job names, past the icon.
+	stepWidths := newStepColumnWidths()
+	if m.showSteps {
+		for _, job := range m.jobs {
+			stepWidths.fit(job.Steps)
+		}
+	}
+
 	for _, job := range m.jobs {
 		jobLine := m.renderRunJob(job, widths)
 		b.WriteString(jobLine)
+		if m.showSteps {
+			// REST reports every step, so none are ever omitted.
+			b.WriteString(renderSteps(m.styles, job.Steps, 0, runStepsIndent, stepWidths))
+		}
 	}
 
 	b.WriteString("\n")
@@ -149,12 +161,15 @@ func (m RunModel) renderFooter() string {
 			b.WriteString(m.scrollHint())
 			b.WriteString("\n")
 		} else {
-			b.WriteString("\nPress q to quit\n")
+			b.WriteString("\n" + stepsQuitHint(m.showSteps) + "\n")
 		}
 	}
 
 	return b.String()
 }
+
+// runStepsIndent puts a step's icon under its job's name.
+const runStepsIndent = "  "
 
 // renderRunStartupPhase shows a message while loading run info.
 func (m RunModel) renderRunStartupPhase() string {
