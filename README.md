@@ -67,11 +67,11 @@ keybindings:
 | Inline failure annotations | — | ✓ |
 | Before checks have started | Pending count, including required checks that haven't reported | Elapsed-time message ("GitHub typically takes 30-90s to queue jobs") |
 | When everything finishes | Desktop notification (`w`) | Quits and returns an exit code (PR and run modes) |
-| Scriptable (piped or CI) | — (needs a TTY) | ✓ |
+| Exit code for scripts and CI | — (needs a TTY) | ✓ |
 | Actions runs with no PR | — | ✓ |
 | Review and merge actions (diff, approve, comment, checkout, merge, …) | ✓ | — |
 | Approve workflows awaiting approval | ✓ (`V`) | — |
-| Refresh | Timer (30 minutes by default) or `r` | Every 5s (configurable) |
+| Refresh | Timer (30 minutes by default) or `r` | Every 5s (configurable; 30s in repo mode) |
 
 Based on gh-dash v4.28.0 (December 2026).
 
