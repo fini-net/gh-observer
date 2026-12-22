@@ -407,7 +407,7 @@ verify that a release was produced by this authorized process:
    [Option 3: SLSA Provenance](#option-3-slsa-provenance) for
    verification commands.
 
-### Verifying the Release Author Identity
+### Verifying the Release Maintainer
 
 Every commit in the repository includes a `Signed-off-by:` trailer per the
 DCO policy (see [Contributor Legally Authorized Assertion](#contributor-legally-authorized-assertion-dco)
