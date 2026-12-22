@@ -783,6 +783,7 @@ just merge
 Built with:
 
 - [Bubbletea](https://github.com/charmbracelet/bubbletea) - TUI framework
+- [Bubbles](https://github.com/charmbracelet/bubbles) - TUI components (spinner, scrolling viewport)
 - [Lipgloss](https://github.com/charmbracelet/lipgloss) - Terminal styling
 - [go-github](https://github.com/google/go-github) - GitHub API client
 - [Viper](https://github.com/spf13/viper) - Configuration management
