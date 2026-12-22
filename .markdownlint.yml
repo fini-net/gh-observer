@@ -7,3 +7,7 @@ MD004:
   style: dash
 MD010:
   code_blocks: False
+MD033:
+  allowed_elements:
+    - details
+    - summary
