@@ -625,8 +625,12 @@ Precompiled binaries are available for:
 
 All binaries are signed and include supply chain security attestations
 (GitHub build attestations, Sigstore cosign signatures, and SLSA provenance).
-See [Release Integrity and Authenticity Verification](.github/SECURITY.md#release-integrity-and-authenticity-verification)
-in the security policy for how to check a download before you trust it.
+The security policy explains how to check a download before you trust it:
+
+- [Release Integrity and Authenticity Verification](.github/SECURITY.md#release-integrity-and-authenticity-verification)
+  confirms the binary is what our release workflow built.
+- [Verifying Release Author Identity](.github/SECURITY.md#verifying-release-author-identity)
+  confirms who (and which automated process) cut the release.
 
 ## Known Limitation: Live Logs for Slow Jobs
 
