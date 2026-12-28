@@ -26,7 +26,7 @@ jobs:
       # Single source of truth for both tool versions; Renovate bumps these
       # via the regex customManagers in .github/renovate.json.
       ACTIONLINT_VERSION: 1.7.12
-      PYFLAKES_VERSION: 4.0.3
+      PYFLAKES_VERSION: 4.1.0
     steps:
       # Egress allowlist, by consuming step:
       #   github.com:443                        - checkout git fetch; release download redirects
